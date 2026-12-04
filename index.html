@@ -109,6 +109,8 @@ scene.fog = new THREE.Fog(0x87bfe8, 22, 46);
 const camera = new THREE.PerspectiveCamera(68, innerWidth / innerHeight, 0.05, 90);
 camera.position.set(0, 1.6, 7.9);
 camera.lookAt(0, 0.9, 0);
+const camYaw = { x: 0 }; // hướng nhìn làm mượt theo bóng (camera xoay đầu theo bóng)
+const _lookTarget = new THREE.Vector3(0, 0.9, 0);
 
 const sun = new THREE.DirectionalLight(0xffffff, 2.4);
 sun.position.set(6, 12, 6);
@@ -637,7 +639,7 @@ function handToPaddle(lm) {
   // lm: 21 điểm mốc trên ảnh ĐÃ lật gương (khung selfie) — x dùng trực tiếp, nhãn tay là tay thật của người chơi
   const nx = lm[0].x, ny = lm[0].y;
   const tx = THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8);
-  const ty = THREE.MathUtils.clamp((0.65 - ny) * 4, 0.35, 2.3);
+  const ty = THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95); // tầm CAO nới mạnh (lệnh thầy 04/12): đưa tay lên cao là vợt phải lên cao nữa, đón được bóng bổng
   paddleState.pos.x += (tx - paddleState.pos.x) * 0.45;
   paddleState.pos.y += (ty - paddleState.pos.y) * 0.45;
   // HƯỚNG VỢT THEO TAY THẬT (kiểu cầm continental của người chơi thật):
@@ -659,7 +661,7 @@ function handToWorld(lm) {
   const nx = lm[0].x, ny = lm[0].y; // ảnh đã lật gương ở khâu suy luận
   return {
     x: THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8),
-    y: THREE.MathUtils.clamp((0.65 - ny) * 4, 0.35, 2.3),
+    y: THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95),
   };
 }
 function onHandResults(res) {
@@ -726,7 +728,7 @@ async function startCamera() {
 function mouseToPaddle(cx, cy) {
   const nx = cx / innerWidth, ny = cy / innerHeight;
   paddleState.pos.x = THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8);
-  paddleState.pos.y = THREE.MathUtils.clamp((0.72 - ny) * 3.2, 0.35, 2.3);
+  paddleState.pos.y = THREE.MathUtils.clamp((0.74 - ny) * 4.4, 0.3, 2.95);
   paddleState.seen = true;
 }
 function startMouseMode() {
@@ -825,8 +827,12 @@ function animate(now) {
   trailGeo.attributes.position.needsUpdate = true;
   ball.position.copy(ballState.pos);
   // camera nghiêng nhẹ theo vợt
-  camera.position.x += ((paddleState.pos.x * 0.09) - camera.position.x) * 0.06;
-  camera.lookAt(0, 0.9, 0);
+  // CAMERA XOAY THEO BÓNG (lệnh thầy 04/12): bóng qua phải thì camera quay mạnh qua phải để luôn nhìn thấy bóng, qua trái thì ngược lại — như người chơi ngoái đầu theo bóng.
+  camYaw.x += (ballState.pos.x - camYaw.x) * 0.07;
+  camera.position.x += ((camYaw.x * 0.30) - camera.position.x) * 0.08;
+  camera.position.y += ((1.6 + Math.max(0, ballState.pos.y - 1.2) * 0.12) - camera.position.y) * 0.05; // bóng bay cao thì ngẩng nhẹ theo
+  _lookTarget.set(camYaw.x * 0.85, 0.9, ballState.pos.z * 0.25);
+  camera.lookAt(_lookTarget);
   // đối thủ nhún nhẹ khi chờ
   ai.position.y = Math.sin(now / 500) * 0.02;
   renderer.render(scene, camera);
