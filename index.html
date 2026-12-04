@@ -274,8 +274,8 @@ new GLTFLoader().load('doi-thu.glb', g => {
 // ---------- Bàn tay ảo của người chơi (21 khớp như Mạch Điện AI — ôm cán vợt) ----------
 const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const handSkin = new THREE.MeshStandardMaterial({ color: 0xf2c89b, roughness: 0.75 });
-const jointGeo = new THREE.SphereGeometry(0.02, 10, 8);
-const boneGeo = new THREE.CylinderGeometry(0.013, 0.013, 1, 6);
+const jointGeo = new THREE.SphereGeometry(0.023, 10, 8);
+const boneGeo = new THREE.CylinderGeometry(0.017, 0.017, 1, 6);
 function makeHandVisual() {
   const grp = new THREE.Group(); scene.add(grp);
   const joints = [], bones = [];
@@ -296,17 +296,26 @@ const GRIP_POSE = [
 ].map(a => new THREE.Vector3(a[0], a[1], a[2]));
 let lastLM = null, lastLMAt = 0, lastLMLeft = null, lastLMLeftAt = 0;
 const _hv2 = new THREE.Vector3(), _hup = new THREE.Vector3(0, 1, 0);
-function drawHand(vis, lm, lmAt, anchor) {
+// Độ lệch các khớp theo KÍCH THƯỚC TAY THẬT (chuẩn hoá: cổ tay → gốc ngón giữa = 10,5 cm)
+// — tay đưa gần hay xa camera thì tay ảo vẫn đúng 1 cỡ, không phình to theo khung hình nữa
+function handOffsets(lm) {
+  const w = lm[0];
+  const d09 = Math.hypot((lm[9].x - w.x) * 480, (lm[9].y - w.y) * 360) || 1;
+  const s = 0.105 / d09;
   const pts = [];
+  for (let i = 0; i < 21; i++) pts.push(new THREE.Vector3(
+    (lm[i].x - w.x) * 480 * s,
+    -(lm[i].y - w.y) * 360 * s,
+    (w.z - lm[i].z) * 480 * s * 0.6
+  ));
+  return pts;
+}
+function drawHand(vis, lm, lmAt, anchor) {
+  let pts;
   if (lm && performance.now() - lmAt < 400) {
-    const w = lm[0];
-    for (let i = 0; i < 21; i++) pts.push(new THREE.Vector3(
-      anchor.x - (lm[i].x - w.x) * 5.2,
-      anchor.y - (lm[i].y - w.y) * 4.0,
-      anchor.z + (w.z - lm[i].z) * 1.2
-    ));
+    pts = handOffsets(lm).map(p => p.add(anchor));
   } else {
-    for (let i = 0; i < 21; i++) pts.push(GRIP_POSE[i].clone().add(anchor));
+    pts = GRIP_POSE.map(p => p.clone().add(anchor));
   }
   for (let i = 0; i < 21; i++) vis.joints[i].position.copy(pts[i]);
   HAND_BONES.forEach((pair, k) => {
@@ -603,20 +612,20 @@ function updateRing() {
 const videoEl = document.getElementById('camPrev');
 let mpHands = null, inferCv = null, inferCtx = null, camStream = null;
 function handToPaddle(lm) {
-  // lm: 21 điểm mốc; x đã mirror (video lật ngang)
-  const nx = 1 - lm[0].x, ny = lm[0].y;
+  // lm: 21 điểm mốc trên ảnh ĐÃ lật gương (khung selfie) — x dùng trực tiếp, nhãn tay là tay thật của người chơi
+  const nx = lm[0].x, ny = lm[0].y;
   const tx = THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8);
   const ty = THREE.MathUtils.clamp((0.65 - ny) * 4, 0.35, 2.3);
   paddleState.pos.x += (tx - paddleState.pos.x) * 0.45;
   paddleState.pos.y += (ty - paddleState.pos.y) * 0.45;
   // nghiêng vợt theo bàn tay (cổ tay -> gốc ngón trỏ / út)
   const vx = (lm[5].x - lm[17].x), vy = (lm[5].y - lm[17].y);
-  playerPaddle.rotation.z = THREE.MathUtils.clamp(-vx * 2.2, -0.7, 0.7);
+  playerPaddle.rotation.z = THREE.MathUtils.clamp(vx * 2.2, -0.7, 0.7);
   playerPaddle.rotation.x = THREE.MathUtils.clamp(vy * 1.5, -0.5, 0.5);
   paddleState.seen = true;
 }
 function handToWorld(lm) {
-  const nx = 1 - lm[0].x, ny = lm[0].y;
+  const nx = lm[0].x, ny = lm[0].y; // ảnh đã lật gương ở khâu suy luận
   return {
     x: THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8),
     y: THREE.MathUtils.clamp((0.65 - ny) * 4, 0.35, 2.3),
@@ -668,7 +677,13 @@ async function startCamera() {
     hintEl.textContent = 'Giơ 1 bàn tay trước camera — tay bạn chính là vợt!';
     (async function loop() {
       if (!camStream) return;
-      try { inferCtx.drawImage(videoEl, 0, 0, 480, 360); await mpHands.send({ image: inferCv }); } catch (e) {}
+      try {
+        // LẬT GƯƠNG khung hình trước khi nhận diện: MediaPipe hiểu nhãn trái/phải theo ảnh selfie đã lật;
+        // đưa ảnh thô chưa lật vào là tay trái/phải bị NGƯỢC (đã gặp khi thầy test 04/12)
+        inferCtx.save(); inferCtx.translate(480, 0); inferCtx.scale(-1, 1);
+        inferCtx.drawImage(videoEl, 0, 0, 480, 360); inferCtx.restore();
+        await mpHands.send({ image: inferCv });
+      } catch (e) {}
       setTimeout(loop, 50);
     })();
   } catch (e) {
@@ -685,7 +700,7 @@ function mouseToPaddle(cx, cy) {
 function startMouseMode() {
   paddleState.mode = 'mouse';
   document.getElementById('btnCam').textContent = '📷 Bật camera';
-  hintEl.textContent = '🖱️ Rê chuột di vợt — bấm chuột để giao bóng / đánh mạnh.';
+  hintEl.textContent = '🖱️ Chuột = tay phải cầm vợt · phím Cách / bấm chuột = tay trái thả bóng.';
 }
 addEventListener('pointermove', e => { if (paddleState.mode === 'mouse' && S.mode !== 'menu') mouseToPaddle(e.clientX, e.clientY); });
 addEventListener('pointerdown', e => {
@@ -754,7 +769,9 @@ function animate(now) {
   leftHandState.vel.copy(leftHandState.pos).sub(leftHandState.prev).divideScalar(Math.max(dt, 0.001));
   leftHandState.prev.copy(leftHandState.pos);
   if (S.mode === 'serve' && S.server === 'player' && S.ballInHand) {
-    ballState.pos.copy(leftHandState.pos); ballState.pos.y += 0.04; // bóng nằm gọn trong tay trái
+    ballState.pos.copy(leftHandState.pos);
+    if (lastLMLeft && performance.now() - lastLMLeftAt < 400) ballState.pos.addScaledVector(handOffsets(lastLMLeft)[9], 0.8); // bóng nằm ở lòng bàn tay, không phải cổ tay
+    ballState.pos.y += 0.03;
   }
   if (S.mode === 'serveToss') { stepToss(dt); playerHitCheck(); }
   if (S.mode === 'rally') { stepBall(dt); playerHitCheck(); }
