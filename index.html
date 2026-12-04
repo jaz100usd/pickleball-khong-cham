@@ -48,7 +48,7 @@
 <div id="overlay"><div class="card">
   <h1>🏓 Pickleball Không Chạm 3D</h1>
   <p><b>Bản mẫu test tay thật (04/12/2026).</b> Bàn tay của bạn <b>chính là cây vợt</b> — camera bắt tay, vung tay là đánh bóng. Đối thủ ảo cấp <b>Dễ</b>, tính điểm rally tới <b>11</b>.</p>
-  <p>🎾 Giao bóng: bóng đứng yên trước mặt — <b>đưa vợt chạm vào bóng</b> là giao.<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: rê chuột di vợt, bấm để giao bóng.<br>✋ Có bàn tay ảo ôm cán vợt — tay bạn di chuyển là tay ảo + vợt di chuyển theo.</p>
+  <p>✋ <b>Tay trái cầm bóng</b> — thả xuống hoặc ném lên · 🏓 <b>Tay phải cầm vợt</b> — di chuyển vợt đánh bóng qua lưới, y như chơi thật!<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: chuột là tay phải cầm vợt, phím <b>Cách (Space)</b> = tay trái thả bóng.</p>
   <button class="big" id="btnStartCam">📷 Bắt đầu bằng camera</button><br>
   <button class="small" id="btnStartMouse">🖱️ Chơi ngay bằng chuột</button>
   <p style="font-size:13px;opacity:.75">Sân đúng chuẩn thật 6,10 × 13,41 m · Vợt phóng to ×1,4 cho dễ trúng · Bóng to 10 cm có vòng báo điểm rơi</p>
@@ -273,14 +273,19 @@ new GLTFLoader().load('doi-thu.glb', g => {
 
 // ---------- Bàn tay ảo của người chơi (21 khớp như Mạch Điện AI — ôm cán vợt) ----------
 const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
-const playerHand = new THREE.Group(); scene.add(playerHand);
 const handSkin = new THREE.MeshStandardMaterial({ color: 0xf2c89b, roughness: 0.75 });
 const jointGeo = new THREE.SphereGeometry(0.02, 10, 8);
-const handJoints = [];
-for (let i = 0; i < 21; i++) { const j = new THREE.Mesh(jointGeo, handSkin); j.castShadow = true; playerHand.add(j); handJoints.push(j); }
 const boneGeo = new THREE.CylinderGeometry(0.013, 0.013, 1, 6);
-const handBones = HAND_BONES.map(() => { const b = new THREE.Mesh(boneGeo, handSkin); b.castShadow = true; playerHand.add(b); return b; });
-// Tư thế nắm cán vợt (dùng khi chơi bằng chuột / chưa có camera): các ngón cong ôm cán
+function makeHandVisual() {
+  const grp = new THREE.Group(); scene.add(grp);
+  const joints = [], bones = [];
+  for (let i = 0; i < 21; i++) { const j = new THREE.Mesh(jointGeo, handSkin); j.castShadow = true; grp.add(j); joints.push(j); }
+  HAND_BONES.forEach(() => { const b = new THREE.Mesh(boneGeo, handSkin); b.castShadow = true; grp.add(b); bones.push(b); });
+  return { grp, joints, bones };
+}
+const playerHandVis = makeHandVisual(); // tay phải — cầm vợt
+const leftHandVis = makeHandVisual();   // tay trái — cầm bóng
+// Tư thế ngón cong (dùng khi chơi bằng chuột / chưa thấy tay): tay phải ôm cán vợt, tay trái ôm bóng
 const GRIP_POSE = [
   [0,0,0],
   [-0.035,0.015,0.01],[-0.05,0.035,0.03],[-0.045,0.05,0.05],[-0.025,0.05,0.06],
@@ -289,33 +294,34 @@ const GRIP_POSE = [
   [-0.008,0.058,0.005],[-0.006,0.078,0.03],[-0.012,0.07,0.055],[-0.026,0.05,0.058],
   [-0.028,0.052,0.005],[-0.027,0.068,0.03],[-0.03,0.06,0.052],[-0.04,0.045,0.055]
 ].map(a => new THREE.Vector3(a[0], a[1], a[2]));
-let lastLM = null, lastLMAt = 0;
-const _hv = new THREE.Vector3(), _hv2 = new THREE.Vector3(), _hup = new THREE.Vector3(0, 1, 0);
-function updatePlayerHand() {
-  // Điểm nắm = ngay dưới mặt vợt (cán vợt), tay ôm ở đó
-  const grip = _hv.set(paddleState.pos.x, paddleState.pos.y - 0.26, paddleState.pos.z + 0.01);
+let lastLM = null, lastLMAt = 0, lastLMLeft = null, lastLMLeftAt = 0;
+const _hv2 = new THREE.Vector3(), _hup = new THREE.Vector3(0, 1, 0);
+function drawHand(vis, lm, lmAt, anchor) {
   const pts = [];
-  if (lastLM && performance.now() - lastLMAt < 400) {
-    const w = lastLM[0];
-    for (let i = 0; i < 21; i++) {
-      pts.push(new THREE.Vector3(
-        grip.x - (lastLM[i].x - w.x) * 5.2,
-        grip.y - (lastLM[i].y - w.y) * 4.0,
-        grip.z + (w.z - lastLM[i].z) * 1.2
-      ));
-    }
+  if (lm && performance.now() - lmAt < 400) {
+    const w = lm[0];
+    for (let i = 0; i < 21; i++) pts.push(new THREE.Vector3(
+      anchor.x - (lm[i].x - w.x) * 5.2,
+      anchor.y - (lm[i].y - w.y) * 4.0,
+      anchor.z + (w.z - lm[i].z) * 1.2
+    ));
   } else {
-    for (let i = 0; i < 21; i++) pts.push(_hv2.copy(GRIP_POSE[i]).add(grip).clone());
+    for (let i = 0; i < 21; i++) pts.push(GRIP_POSE[i].clone().add(anchor));
   }
-  for (let i = 0; i < 21; i++) handJoints[i].position.copy(pts[i]);
+  for (let i = 0; i < 21; i++) vis.joints[i].position.copy(pts[i]);
   HAND_BONES.forEach((pair, k) => {
-    const a = pts[pair[0]], b = pts[pair[1]], bone = handBones[k];
+    const a = pts[pair[0]], b = pts[pair[1]], bone = vis.bones[k];
     bone.position.copy(a).add(b).multiplyScalar(0.5);
-    const len = a.distanceTo(b);
-    bone.scale.set(1, Math.max(len, 0.001), 1);
+    bone.scale.set(1, Math.max(a.distanceTo(b), 0.001), 1);
     bone.quaternion.setFromUnitVectors(_hup, _hv2.copy(b).sub(a).normalize());
   });
-  playerHand.visible = S.mode !== 'menu';
+  vis.grp.visible = S.mode !== 'menu';
+}
+function updateHands() {
+  // tay phải ôm cán vợt (điểm neo ngay dưới mặt vợt)
+  drawHand(playerHandVis, lastLM, lastLMAt, new THREE.Vector3(paddleState.pos.x, paddleState.pos.y - 0.26, paddleState.pos.z + 0.01));
+  // tay trái ở vị trí cổ tay trái (bóng nằm trong lòng bàn tay khi chờ giao)
+  drawHand(leftHandVis, lastLMLeft, lastLMLeftAt, leftHandState.pos);
 }
 
 // ---------- Trạng thái trận ----------
@@ -336,6 +342,10 @@ const ballState = { pos: new THREE.Vector3(0, 1.0, 5.0), vel: new THREE.Vector3(
 const paddleState = {
   pos: new THREE.Vector3(0, 1.2, PADDLE_Z), prev: new THREE.Vector3(0, 1.2, PADDLE_Z),
   vel: new THREE.Vector3(), speed: 0, seen: false, mode: 'mouse',
+};
+const leftHandState = { // tay trái cầm bóng (mặc định: vị trí chờ bên trái người chơi)
+  pos: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3), prev: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3),
+  vel: new THREE.Vector3(), seen: false, pinchClosed: false,
 };
 const scoreEl = document.getElementById('score'), rallyEl = document.getElementById('rally'),
   bannerEl = document.getElementById('banner'), subEl = document.getElementById('sub'),
@@ -375,29 +385,17 @@ function predictLanding(p, v) {
 // ---------- Giao bóng / kết điểm ----------
 function startServe() {
   S.mode = 'serve'; S.lastHit = 'serve'; S.bounces = 0; S.servePending = true; S.serveFault = true;
-  if (S.server === 'ai') { S.servePos = new THREE.Vector3(ai.position.x, 1.05, AI_Z + 0.4); }
-  else {
-    // bóng ĐỨNG YÊN ở ô giao theo điểm (chẵn = bên phải, lẻ = bên trái) — KHÔNG đi theo vợt nữa
-    const sx = (S.scoreP % 2 === 0) ? 1.3 : -1.3;
-    S.servePos = new THREE.Vector3(sx, 1.0, PADDLE_Z - 0.55);
-  }
-  ballState.pos.copy(S.servePos);
+  S.ballInHand = S.server === 'player'; // bóng nằm trong TAY TRÁI chờ thả/ném
+  if (S.server === 'ai') ballState.pos.set(ai.position.x, 1.05, AI_Z + 0.4);
+  else ballState.pos.copy(leftHandState.pos);
   ballState.vel.set(0, 0, 0);
   btnServe.style.display = S.server === 'player' ? 'inline-block' : 'none';
+  btnServe.textContent = '🖐️ Thả bóng (tay trái)';
   hintEl.textContent = S.server === 'player'
-    ? '🎾 Lượt bạn giao: đưa vợt CHẠM vào trái bóng đang đứng yên để giao chéo sân'
+    ? '🎾 Lượt bạn giao: tay trái THẢ bóng xuống (hoặc NÉM lên) — tay phải cầm vợt đánh qua lưới!'
     : '🤖 Đối thủ giao bóng…';
   if (S.server === 'ai') { S.aiSwingAt = performance.now() + 1100; }
   updateHUD();
-}
-function doPlayerServe() {
-  if (S.mode !== 'serve' || S.server !== 'player') return;
-  const targetX = (S.servePos && S.servePos.x > 0 ? -1 : 1) * 1.5; // giao chéo sân theo ô đang đứng
-  ballState.vel.copy(computeShot(ballState.pos, new THREE.Vector3(targetX, 0, -4.4), 6.5));
-  S.mode = 'rally'; S.lastHit = 'player'; S.bounces = 0; S.servePending = false;
-  btnServe.style.display = 'none';
-  hintEl.textContent = 'Bóng giao phải nảy 1 lần rồi mới đánh nhé!';
-  sfx.hit();
 }
 function doAIServe() {
   const targetX = (ai.position.x >= 0 ? -1 : 1) * 1.5;
@@ -405,6 +403,29 @@ function doAIServe() {
   ballState.vel.copy(computeShot(ballState.pos, new THREE.Vector3(targetX, 0, 4.4), 6.5));
   S.mode = 'rally'; S.lastHit = 'ai'; S.bounces = 0; S.servePending = false;
   sfx.hit();
+}
+// ---------- Tay trái thả / ném bóng giao ----------
+function releaseBall(kind) {
+  if (S.mode !== 'serve' || S.server !== 'player' || !S.ballInHand) return;
+  S.ballInHand = false; S.mode = 'serveToss'; S.tossBounces = 0;
+  if (kind === 'toss') ballState.vel.set(leftHandState.vel.x * 0.35, 2.4 + Math.max(0, leftHandState.vel.y) * 0.25, -0.1);
+  else ballState.vel.set(leftHandState.vel.x * 0.2, -0.2, 0); // thả rơi tự do
+  btnServe.style.display = 'none';
+  hintEl.textContent = '🏓 Bóng đã thả — tay phải cầm vợt đánh qua lưới!';
+}
+function stepToss(dt) {
+  const b = ballState.pos, v = ballState.vel;
+  v.y -= GRAV * dt;
+  b.addScaledVector(v, dt);
+  if (b.y <= BALL_R && v.y < 0) {
+    b.y = BALL_R; v.y = -v.y * BOUNCE; v.x *= 0.9; v.z *= 0.9; S.tossBounces++;
+    sfx.bounce();
+    if (S.tossBounces >= 2 || v.y < 0.9) { // không đánh trúng → cầm lại giao lại, không mất điểm
+      showBanner('🎾 GIAO LẠI NHÉ', 'chưa đánh trúng bóng thì giao lại', 900);
+      startServe(); return;
+    }
+  }
+  if (b.y > 6 || Math.abs(b.x) > 8) startServe();
 }
 function endPoint(winner, reason, sub = '') {
   if (S.mode === 'point' || S.mode === 'over') return;
@@ -434,18 +455,26 @@ function endPoint(winner, reason, sub = '') {
 // ---------- Va chạm vợt người chơi ----------
 function playerHitCheck() {
   const b = ballState.pos, v = ballState.vel;
-  if (S.mode !== 'rally' && S.mode !== 'serve') return;
-  // giao bóng: vợt CHẠM vào bóng đang đứng yên + có lực vung → giao (cùng cảm giác như đánh rally)
-  if (S.mode === 'serve' && S.server === 'player') {
-    const dServe = Math.hypot(b.x - paddleState.pos.x, b.y - paddleState.pos.y, b.z - PADDLE_Z);
-    if (dServe < 0.45 && paddleState.speed > 1.6) doPlayerServe();
+  if (S.mode !== 'rally' && S.mode !== 'serveToss') return;
+  // bóng giao đang rơi sau khi tay trái thả/ném: vợt (tay phải) chạm được là đánh qua lưới
+  if (S.mode === 'serveToss') {
+    const dHit = Math.hypot(b.x - paddleState.pos.x, b.y - paddleState.pos.y, b.z - PADDLE_Z);
+    if (dHit < 0.5) {
+      const swing = Math.min(paddleState.speed, 12);
+      v.z = -(4.5 + 0.8 * swing);
+      v.x = (b.x - paddleState.pos.x) * 2.0 + paddleState.vel.x * 0.6;
+      v.y = 2.2 + (b.y - paddleState.pos.y) * 1.2 + Math.max(0, paddleState.vel.y) * 0.5;
+      const sp = v.length(); if (sp > MAX_SPEED) v.multiplyScalar(MAX_SPEED / sp);
+      S.mode = 'rally'; S.lastHit = 'player'; S.bounces = 0; S.serveFault = false; S.servePending = false;
+      sfx.hit();
+      hintEl.textContent = 'Bóng giao phải nảy 1 lần bên sân đối thủ nhé!';
+      updateHUD();
+    }
     return;
   }
   const dx = b.x - paddleState.pos.x, dy = b.y - paddleState.pos.y, dz = b.z - PADDLE_Z;
   const crossed = (ballState.prevZ - PADDLE_Z) * (b.z - PADDLE_Z) <= 0; // bóng vừa cắt mặt phẳng vợt (chống xuyên khung hình khi bay nhanh)
   if (Math.hypot(dx, dy) < 0.36 && (Math.abs(dz) < 0.22 || crossed) && v.z > 0) {
-    if (S.mode === 'serve' && S.server === 'player') { doPlayerServe(); return; }
-    if (S.mode !== 'rally') return;
     if (S.lastHit === 'serve' || (S.serveFault && S.bounces === 0)) {
       // đánh trước khi bóng giao nảy = lỗi
       endPoint('ai', 'ĐÁNH TRƯỚC KHI NẢY!', 'bóng giao phải nảy 1 lần đã'); return;
@@ -586,10 +615,42 @@ function handToPaddle(lm) {
   playerPaddle.rotation.x = THREE.MathUtils.clamp(vy * 1.5, -0.5, 0.5);
   paddleState.seen = true;
 }
+function handToWorld(lm) {
+  const nx = 1 - lm[0].x, ny = lm[0].y;
+  return {
+    x: THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8),
+    y: THREE.MathUtils.clamp((0.65 - ny) * 4, 0.35, 2.3),
+  };
+}
 function onHandResults(res) {
-  if (!res.multiHandLandmarks || !res.multiHandLandmarks.length) { paddleState.seen = false; return; }
-  lastLM = res.multiHandLandmarks[0]; lastLMAt = performance.now();
-  handToPaddle(res.multiHandLandmarks[0]);
+  const lms = res.multiHandLandmarks || [];
+  if (!lms.length) { paddleState.seen = false; leftHandState.seen = false; return; }
+  let right = null, left = null;
+  lms.forEach((lm, i) => {
+    const label = res.multiHandedness && res.multiHandedness[i] ? res.multiHandedness[i].label : null;
+    if (label === 'Left') left = lm;
+    else if (label === 'Right') right = lm;
+    else if (!right) right = lm; else left = lm;
+  });
+  if (!right && left) { right = left; left = null; } // chỉ thấy tay trái → tạm cho cầm vợt để không kẹt game
+  if (right) { lastLM = right; lastLMAt = performance.now(); handToPaddle(right); }
+  if (left) {
+    lastLMLeft = left; lastLMLeftAt = performance.now();
+    const w = handToWorld(left);
+    leftHandState.pos.x += (w.x - leftHandState.pos.x) * 0.5;
+    leftHandState.pos.y += (w.y - leftHandState.pos.y) * 0.5;
+    leftHandState.pos.z = PADDLE_Z - 0.3;
+    leftHandState.seen = true;
+    // THẢ bóng: đang nắm (ngón cái chạm ngón trỏ) rồi NHẢ ra
+    const pinch = Math.hypot(left[4].x - left[8].x, left[4].y - left[8].y);
+    if (pinch < 0.05) leftHandState.pinchClosed = true;
+    else if (pinch > 0.10 && leftHandState.pinchClosed) {
+      leftHandState.pinchClosed = false;
+      releaseBall(leftHandState.vel.y > 1.0 ? 'toss' : 'drop');
+    }
+    // hoặc hất tay trái lên nhanh = NÉM bóng lên
+    if (S.ballInHand && leftHandState.vel.y > 2.6) releaseBall('toss');
+  } else leftHandState.seen = false;
 }
 async function startCamera() {
   try {
@@ -599,7 +660,7 @@ async function startCamera() {
     if (!inferCv) { inferCv = document.createElement('canvas'); inferCv.width = 480; inferCv.height = 360; inferCtx = inferCv.getContext('2d'); }
     if (!mpHands) {
       mpHands = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + f });
-      mpHands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+      mpHands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
       mpHands.onResults(onHandResults);
     }
     paddleState.mode = 'camera';
@@ -630,11 +691,14 @@ addEventListener('pointermove', e => { if (paddleState.mode === 'mouse' && S.mod
 addEventListener('pointerdown', e => {
   if (S.mode === 'menu') return;
   if (paddleState.mode === 'mouse') mouseToPaddle(e.clientX, e.clientY);
-  if (S.mode === 'serve' && S.server === 'player') doPlayerServe();
+  if (S.mode === 'serve' && S.server === 'player' && S.ballInHand) releaseBall('toss'); // chuột: bấm = tay trái ném bóng lên
+});
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (S.mode === 'serve' && S.server === 'player') releaseBall('toss'); }
 });
 document.getElementById('btnCam').onclick = () => { document.getElementById('overlay').style.display = 'none'; S.mode === 'menu' && startServe(); startCamera(); };
 document.getElementById('btnMouse').onclick = () => { document.getElementById('overlay').style.display = 'none'; if (S.mode === 'menu') startServe(); startMouseMode(); };
-btnServe.onclick = () => doPlayerServe();
+btnServe.onclick = () => releaseBall('toss');
 document.getElementById('btnStartCam').onclick = () => { document.getElementById('overlay').style.display = 'none'; startServe(); startCamera(); };
 document.getElementById('btnStartMouse').onclick = () => { document.getElementById('overlay').style.display = 'none'; startServe(); startMouseMode(); };
 addEventListener('resize', () => {
@@ -650,13 +714,16 @@ if (DEMO) {
   document.getElementById('overlay').style.display = 'none';
   startServe();
   setInterval(() => {
-    if (S.mode === 'serve' && S.server === 'player') doPlayerServe();
+    if (S.mode === 'serve' && S.server === 'player' && S.ballInHand) releaseBall('toss'); // demo: tay trái tự ném bóng
     if (S.mode === 'over') { document.getElementById('state').textContent = JSON.stringify({ demoDone: true, scoreP: S.scoreP, scoreA: S.scoreA, points: window.__game.points, rally: S.rally }); }
   }, 400);
 }
 function autoPaddle() { // demo: vợt tự chạy theo điểm rơi dự kiến
   const b = ballState.pos, v = ballState.vel;
-  if (S.mode === 'rally' && v.z > 0) {
+  if (S.mode === 'serveToss') { // demo: vợt chạy tới đón quả bóng vừa được tay trái ném
+    paddleState.pos.x += (THREE.MathUtils.clamp(b.x, -2.8, 2.8) - paddleState.pos.x) * 0.35;
+    paddleState.pos.y += (THREE.MathUtils.clamp(b.y, 0.5, 2.2) - paddleState.pos.y) * 0.35;
+  } else if (S.mode === 'rally' && v.z > 0) {
     const land = predictLanding(b, v);
     if (land) {
       paddleState.pos.x += (THREE.MathUtils.clamp(land.x, -2.8, 2.8) - paddleState.pos.x) * 0.2;
@@ -681,12 +748,15 @@ function animate(now) {
   if (!paddleState.seen && S.mode !== 'menu') playerPaddle.material && (playerPaddle.children.forEach(m => { m.material.transparent = true; m.material.opacity = 0.35; }));
   else playerPaddle.children.forEach(m => { m.material.transparent = false; m.material.opacity = 1; });
   if (DEMO) autoPaddle();
-  updatePlayerHand();
+  updateHands();
   ballState.prevZ = ballState.pos.z;
-  if (S.mode === 'serve' && S.server === 'player' && S.servePos) {
-    ballState.pos.set(S.servePos.x, S.servePos.y + Math.sin(now / 300) * 0.03, S.servePos.z); // bóng đứng yên 1 chỗ, chỉ nhún nhẹ
-    playerHitCheck();
+  // vận tốc tay trái (ném bóng có lực theo tay)
+  leftHandState.vel.copy(leftHandState.pos).sub(leftHandState.prev).divideScalar(Math.max(dt, 0.001));
+  leftHandState.prev.copy(leftHandState.pos);
+  if (S.mode === 'serve' && S.server === 'player' && S.ballInHand) {
+    ballState.pos.copy(leftHandState.pos); ballState.pos.y += 0.04; // bóng nằm gọn trong tay trái
   }
+  if (S.mode === 'serveToss') { stepToss(dt); playerHitCheck(); }
   if (S.mode === 'rally') { stepBall(dt); playerHitCheck(); }
   if (S.mode === 'point') { // bóng rơi tự nhiên trong lúc chờ điểm sau
     S.pointTimer -= dt;
