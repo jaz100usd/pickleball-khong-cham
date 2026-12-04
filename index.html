@@ -468,10 +468,11 @@ function endPoint(winner, reason, sub = '') {
 // ---------- Va chạm vợt người chơi (theo MẶT VỢT thật + trợ lực ngắm như kỹ thuật thật) ----------
 const _bp = new THREE.Vector3(), _pn = new THREE.Vector3();
 function paddleContact() {
-  // đưa bóng về hệ tọa độ của vợt: mặt vợt là mặt phẳng z≈0, vùng đánh x ±0,20, y từ cán -0,44 tới đỉnh mặt 0,24
+  // đưa bóng về hệ tọa độ của vợt: mặt đánh hướng về lưới là phía z ÂM (vợt với tay tới trước đón bóng như thật).
+  // Vùng sâu phải đủ rộng: bóng giao nằm ở mặt phẳng tay trái, TRƯỚC mặt vợt ~0,3 m — cửa sổ cũ ±0,30 vừa khít nên KHÔNG BAO GIỜ chạm (demo kẹt giao bóng 04/12).
   playerPaddle.updateMatrixWorld();
   _bp.copy(ballState.pos); playerPaddle.worldToLocal(_bp);
-  return Math.abs(_bp.z) < 0.30 && _bp.x > -0.21 && _bp.x < 0.21 && _bp.y > -0.45 && _bp.y < 0.25;
+  return _bp.z > -0.58 && _bp.z < 0.22 && _bp.x > -0.21 && _bp.x < 0.21 && _bp.y > -0.45 && _bp.y < 0.25;
 }
 function playerShoot(isServe) {
   // Mô phỏng kỹ thuật thật: tiếp xúc TRƯỚC người, vung từ dưới lên, ƯU TIÊN KIỂM SOÁT hơn sức mạnh.
