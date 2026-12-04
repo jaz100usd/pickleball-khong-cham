@@ -48,7 +48,7 @@
 <div id="overlay"><div class="card">
   <h1>🏓 Pickleball Không Chạm 3D</h1>
   <p><b>Bản mẫu test tay thật (04/12/2026).</b> Bàn tay của bạn <b>chính là cây vợt</b> — camera bắt tay, vung tay là đánh bóng. Đối thủ ảo cấp <b>Dễ</b>, tính điểm rally tới <b>11</b>.</p>
-  <p>✋ <b>Tay trái cầm bóng</b> — thả rơi cho bóng nảy · 🏓 <b>Tay phải cầm vợt</b> — vung <b>từ dưới lên</b>, đánh chéo sân như người chơi thật!<br>🔄 <b>Xoay cổ tay là vợt xoay theo</b>: giơ ngang vợt, đánh thuận tay/trái tay đều được. Vung nhẹ = bóng mềm sát lưới (dink), vung mạnh = bóng sâu.<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: chuột là tay phải cầm vợt, phím <b>Cách (Space)</b> = tay trái thả bóng.</p>
+  <p>✋ <b>Tay trái cầm bóng</b> — thả rơi cho bóng nảy · 🏓 <b>Tay phải cầm vợt</b> — vung <b>từ dưới lên</b>, đánh chéo sân như người chơi thật!<br>🔄 <b>Xoay cổ tay là vợt xoay theo</b>: giơ ngang vợt, đánh thuận tay/trái tay đều được. Vung nhẹ = bóng mềm sát lưới (dink), vung mạnh = bóng sâu.<br>↕️ <b>Đưa tay lại gần camera = vợt tiến sát lưới</b> (bắt vô-lê) · <b>rút tay ra xa = vợt lùi về cuối sân</b> (đỡ bóng sâu). Camera cũng tự xoay theo hướng bóng.<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: chuột là tay phải cầm vợt, phím <b>Cách (Space)</b> = tay trái thả bóng, <b>lăn bánh xe chuột</b> = vợt tiến/lùi.</p>
   <button class="big" id="btnStartCam">📷 Bắt đầu bằng camera</button><br>
   <button class="small" id="btnStartMouse">🖱️ Chơi ngay bằng chuột</button>
   <p style="font-size:13px;opacity:.75">Sân đúng chuẩn thật 6,10 × 13,41 m · Vợt phóng to ×1,4 cho dễ trúng · Bóng to 10 cm có vòng báo điểm rơi</p>
@@ -642,6 +642,11 @@ function handToPaddle(lm) {
   const ty = THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95); // tầm CAO nới mạnh (lệnh thầy 04/12): đưa tay lên cao là vợt phải lên cao nữa, đón được bóng bổng
   paddleState.pos.x += (tx - paddleState.pos.x) * 0.45;
   paddleState.pos.y += (ty - paddleState.pos.y) * 0.45;
+  // CHIỀU SÂU (lệnh thầy 04/12): đưa tay LẠI GẦN camera = tay trông TO ra = vợt TIẾN về lưới; rút tay ra xa = tay nhỏ lại = vợt LÙI về cuối sân.
+  // Đo bằng khoảng cách cổ tay→gốc ngón giữa + bề ngang lòng bàn tay (2 số này cứng, không đổi khi nắm/duỗi ngón).
+  const scale = 0.5 * (Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y) + Math.hypot(lm[17].x - lm[5].x, lm[17].y - lm[5].y));
+  const tz = THREE.MathUtils.clamp(PADDLE_Z - (scale - 0.115) * 22, 2.7, 6.35);
+  paddleState.pos.z += (tz - paddleState.pos.z) * 0.2; // chậm hơn x/y một nhịp cho khỏi giật
   // HƯỚNG VỢT THEO TAY THẬT (kiểu cầm continental của người chơi thật):
   // trục dọc vợt = hướng các ngón tay (cổ tay → gốc ngón giữa); mặt vợt = mặt lòng bàn tay.
   // Xoay bàn tay ngang là vợt NGANG theo — đánh forehand/backhand/dink như thật.
@@ -682,7 +687,7 @@ function onHandResults(res) {
     // tay cầm bóng chỉ quanh quẩn TRƯỚC NGƯỜI như chơi thật — thu hẹp vùng chạy để bóng không lang thang khắp sân
     leftHandState.pos.x += (THREE.MathUtils.clamp(w.x, -2.4, 0.8) - leftHandState.pos.x) * 0.5;
     leftHandState.pos.y += (THREE.MathUtils.clamp(w.y, 0.45, 1.85) - leftHandState.pos.y) * 0.5;
-    leftHandState.pos.z = PADDLE_Z - 0.3;
+    leftHandState.pos.z = paddleState.pos.z - 0.3; // tay cầm bóng bám theo mặt phẳng vợt hiện tại (vợt tiến/lùi thì bóng theo)
     leftHandState.seen = true;
     // THẢ bóng: đang nắm (ngón cái chạm ngón trỏ) rồi NHẢ ra
     const pinch = Math.hypot(left[4].x - left[8].x, left[4].y - left[8].y);
@@ -745,6 +750,10 @@ addEventListener('pointerdown', e => {
 addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); if (S.mode === 'serve' && S.server === 'player') releaseBall('toss'); }
 });
+addEventListener('wheel', e => { // chuột: lăn bánh xe = vợt tiến về lưới / lùi về cuối sân
+  if (paddleState.mode !== 'mouse' || S.mode === 'menu') return;
+  paddleState.pos.z = THREE.MathUtils.clamp(paddleState.pos.z + Math.sign(e.deltaY) * -0.35, 2.7, 6.35);
+}, { passive: true });
 document.getElementById('btnCam').onclick = () => { document.getElementById('overlay').style.display = 'none'; S.mode === 'menu' && startServe(); startCamera(); };
 document.getElementById('btnMouse').onclick = () => { document.getElementById('overlay').style.display = 'none'; if (S.mode === 'menu') startServe(); startMouseMode(); };
 btnServe.onclick = () => releaseBall('toss');
@@ -828,10 +837,10 @@ function animate(now) {
   ball.position.copy(ballState.pos);
   // camera nghiêng nhẹ theo vợt
   // CAMERA XOAY THEO BÓNG (lệnh thầy 04/12): bóng qua phải thì camera quay mạnh qua phải để luôn nhìn thấy bóng, qua trái thì ngược lại — như người chơi ngoái đầu theo bóng.
-  camYaw.x += (ballState.pos.x - camYaw.x) * 0.07;
-  camera.position.x += ((camYaw.x * 0.30) - camera.position.x) * 0.08;
+  camYaw.x += (ballState.pos.x - camYaw.x) * 0.09;
+  camera.position.x += ((camYaw.x * 0.5) - camera.position.x) * 0.08;
   camera.position.y += ((1.6 + Math.max(0, ballState.pos.y - 1.2) * 0.12) - camera.position.y) * 0.05; // bóng bay cao thì ngẩng nhẹ theo
-  _lookTarget.set(camYaw.x * 0.85, 0.9, ballState.pos.z * 0.25);
+  _lookTarget.set(camYaw.x * 1.6, 0.9, ballState.pos.z * 0.25); // hệ số 1,6: kiểm chứng 04/12 cho thấy 0,85 xoay quá nhẹ — thầy dặn phải XOAY MẠNH như quay hẳn đầu sang góc sân
   camera.lookAt(_lookTarget);
   // đối thủ nhún nhẹ khi chờ
   ai.position.y = Math.sin(now / 500) * 0.02;
