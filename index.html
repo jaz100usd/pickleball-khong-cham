@@ -65,6 +65,32 @@ const errEl = document.getElementById('err');
 window.addEventListener('error', e => { errEl.textContent += 'LỖI: ' + (e.message || e.error) + '\n'; });
 window.__game = { mode: 'boot', scoreP: 0, scoreA: 0, rally: 0, points: 0, demo: false, ball: [0, 0, 0], err: '' };
 
+// ---------- Engine bắt tay MỚI (HandLandmarker, world landmarks theo mét) — NGÀY 1 (04/12): chạy SONG SONG với engine Hands cũ, chỉ ĐỐI CHIẾU, chưa lái game. Ngày 2 mới chuyển hẳn. ----------
+let lmEngine = null;
+const handCheck = { ready: false, frames: 0, scaleM: null, posDeltaM: null, quatDeltaDeg: null, maxPosDeltaM: 0, maxQuatDeltaDeg: 0, err: '' };
+window.__game.handCheck = handCheck;
+async function initHandLandmarker() {
+  try {
+    const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const modelPath = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+    const opts = {
+      baseOptions: { modelAssetPath: modelPath, delegate: 'GPU' },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    };
+    let detector = null;
+    try {
+      detector = await vision.HandLandmarker.createFromOptions(fileset, opts);
+    } catch (e) { // máy không có GPU/WebGL thì dùng CPU
+      detector = await vision.HandLandmarker.createFromOptions(fileset, { ...opts, baseOptions: { modelAssetPath: modelPath, delegate: 'CPU' } });
+    }
+    lmEngine = { detector, ready: true };
+    handCheck.ready = true;
+  } catch (e) { handCheck.err = 'HandLandmarker: ' + (e.message || e); }
+}
+initHandLandmarker();
+
 // ---------- Hằng số (đúng mô tả đã duyệt) ----------
 const COURT = { W: 6.10, L: 13.41, HALF_W: 3.05, HALF_L: 6.705, KITCHEN: 2.13 };
 const NET = { HALF_LEN: 3.35, H_EDGE: 0.914, H_MID: 0.86 };
@@ -669,6 +695,56 @@ function handToWorld(lm) {
     y: THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95),
   };
 }
+
+// ---------- Đối chiếu 2 engine bắt tay (NGÀY 1: chỉ đo, không lái game) ----------
+// Engine cũ suy ra tay từ ảnh 2D + giả định tay dài 10,5 cm; engine mới đo world landmarks
+// theo MÉT thật. Đối chiếu 3 số: cỡ tay đo được (scaleM), lệch chiều sâu vợt (posDeltaM),
+// lệch hướng vợt (quatDeltaDeg). Cả 3 chỉ có nghĩa khi 2 engine cùng thấy 1 tay trong 1 khung hình.
+const _nw0 = new THREE.Vector3(), _nw9 = new THREE.Vector3(), _nw5 = new THREE.Vector3(), _nw17 = new THREE.Vector3();
+const _nf = new THREE.Vector3(), _np = new THREE.Vector3(), _nx = new THREE.Vector3(), _nz = new THREE.Vector3(), _nm = new THREE.Matrix4();
+const _oq = new THREE.Quaternion(), _om = new THREE.Matrix4();
+function compareHandEngines(res2) {
+  if (!res2 || !res2.worldLandmarks || !res2.worldLandmarks.length) return;
+  if (!lastLM || performance.now() - lastLMAt > 400) return; // engine cũ không thấy tay thì không có gì để đối chiếu
+  let idx = -1;
+  (res2.handedness || []).forEach((h, i) => { if (h && h[0] && h[0].categoryName === 'Right') idx = i; });
+  if (idx < 0) idx = 0;
+  const wlm = res2.worldLandmarks[idx], ilm = res2.landmarks[idx];
+  if (!wlm || !ilm) return;
+  // --- Engine MỚI: cỡ tay mét thật + hướng vợt từ vector mét (không hệ số fudge px) ---
+  _nw0.set(wlm[0].x, wlm[0].y, wlm[0].z);
+  _nw9.set(wlm[9].x, wlm[9].y, wlm[9].z);
+  _nw5.set(wlm[5].x, wlm[5].y, wlm[5].z);
+  _nw17.set(wlm[17].x, wlm[17].y, wlm[17].z);
+  const scaleM = _nw9.clone().sub(_nw0).length(); // cổ tay → gốc ngón giữa, tay người lớn ~0,10–0,11 m
+  if (!(scaleM > 0.05 && scaleM < 0.2)) return; // số đo vô lý thì bỏ khung này
+  const scaleImg = 0.5 * (Math.hypot(ilm[9].x - ilm[0].x, ilm[9].y - ilm[0].y) + Math.hypot(ilm[17].x - ilm[5].x, ilm[17].y - ilm[5].y));
+  // chiều sâu: engine cũ giả định tay 10,5 cm; engine mới hiệu chuẩn bằng cỡ tay đo được
+  const tzNew = THREE.MathUtils.clamp(PADDLE_Z - (scaleImg * (0.105 / scaleM) - 0.115) * 22, 2.7, 6.35);
+  const tzOld = THREE.MathUtils.clamp(PADDLE_Z - (scaleImg - 0.115) * 22, 2.7, 6.35);
+  // hướng vợt mới: trục dọc = hướng ngón tay (mét thật), mặt vợt = mặt lòng bàn tay
+  _nf.copy(_nw9).sub(_nw0).normalize();
+  _np.crossVectors(_nw5.clone().sub(_nw0), _nw17.clone().sub(_nw0)).normalize();
+  if (_np.dot(paddleState.prevZ) < 0) _np.negate(); // cùng quy ước dấu với engine cũ để so sánh công bằng
+  _nx.crossVectors(_nf, _np).normalize();
+  _nz.crossVectors(_nx, _nf).normalize();
+  _nm.makeBasis(_nx, _nf, _nz);
+  const newQuat = new THREE.Quaternion().setFromRotationMatrix(_nm);
+  // hướng vợt cũ (tính lại từ lastLM, không qua làm mượt) để so sánh cùng 1 khung hình
+  const offOld = handOffsets(lastLM);
+  const oy = offOld[9].clone().normalize();
+  const oz = new THREE.Vector3().crossVectors(offOld[5], offOld[17]).normalize().negate();
+  if (oz.dot(paddleState.prevZ) < 0) oz.negate();
+  const ox = new THREE.Vector3().crossVectors(oy, oz).normalize();
+  const oz2 = new THREE.Vector3().crossVectors(ox, oy).normalize();
+  _oq.setFromRotationMatrix(_om.makeBasis(ox, oy, oz2));
+  handCheck.frames++;
+  handCheck.scaleM = +scaleM.toFixed(3);
+  handCheck.posDeltaM = +Math.abs(tzNew - tzOld).toFixed(3);
+  handCheck.quatDeltaDeg = +(newQuat.angleTo(_oq) * 180 / Math.PI).toFixed(1);
+  handCheck.maxPosDeltaM = Math.max(handCheck.maxPosDeltaM, handCheck.posDeltaM);
+  handCheck.maxQuatDeltaDeg = Math.max(handCheck.maxQuatDeltaDeg, handCheck.quatDeltaDeg);
+}
 function onHandResults(res) {
   const lms = res.multiHandLandmarks || [];
   if (!lms.length) { paddleState.seen = false; leftHandState.seen = false; return; }
@@ -722,6 +798,10 @@ async function startCamera() {
         inferCtx.save(); inferCtx.translate(480, 0); inferCtx.scale(-1, 1);
         inferCtx.drawImage(videoEl, 0, 0, 480, 360); inferCtx.restore();
         await mpHands.send({ image: inferCv });
+        // Engine MỚI chạy song song trên cùng khung hình (chỉ đối chiếu, không lái game)
+        if (lmEngine && lmEngine.ready) {
+          try { compareHandEngines(lmEngine.detector.detectForVideo(inferCv, performance.now())); } catch (e) {}
+        }
       } catch (e) {}
       setTimeout(loop, 50);
     })();
@@ -846,7 +926,7 @@ function animate(now) {
   ai.position.y = Math.sin(now / 500) * 0.02;
   renderer.render(scene, camera);
   if ((now | 0) % 500 < 20) {
-    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, err: errEl.textContent.slice(0, 200) });
+    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, handCheck: handCheck.ready ? handCheck : null, err: errEl.textContent.slice(0, 200) });
   }
 }
 updateHUD();
