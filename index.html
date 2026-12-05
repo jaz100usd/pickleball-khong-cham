@@ -98,6 +98,8 @@ const GRAV = 9.8, BOUNCE = 0.62, BALL_R = 0.05, MAX_SPEED = 18;
 const PADDLE_Z = 5.6;               // vợt người chơi (mặt phẳng z cố định, di chuyển x/y)
 const AI_Z = -5.2;                  // vị trí đứng mặc định của đối thủ
 const WIN_SCORE = 11;
+const PREDICT_LEAD = 0.04;          // bộ lọc dự đoán (05/12, mục 2): vợt hiển thị ở vị trí DỰ ĐOÁN trước ~40 ms theo vận tốc tay, bù trễ camera + suy luận, hết cảm giác "vợt đi sau tay"
+const PREDICT_MAX = 0.20;           // trần độ dời dự đoán — tránh vợt vọt quá khi tay giật/vung mạnh
 const netH = x => NET.H_MID + (NET.H_EDGE - NET.H_MID) * Math.pow(Math.abs(x) / NET.HALF_LEN, 2);
 
 // ---------- Âm thanh WebAudio tối giản ----------
@@ -355,8 +357,8 @@ function drawHand(vis, lm, lmAt, anchor) {
   vis.grp.visible = S.mode !== 'menu';
 }
 function updateHands() {
-  // tay phải ôm cán vợt (điểm neo ngay dưới mặt vợt)
-  drawHand(playerHandVis, lastLM, lastLMAt, new THREE.Vector3(paddleState.pos.x, paddleState.pos.y - 0.26, paddleState.pos.z + 0.01));
+  // tay phải ôm cán vợt (điểm neo ngay dưới mặt vợt — neo theo vị trí HIỂN THỊ đã dự đoán để tay ôm đúng cán vợt)
+  drawHand(playerHandVis, lastLM, lastLMAt, new THREE.Vector3(paddleState.pred.x, paddleState.pred.y - 0.26, paddleState.pred.z + 0.01));
   // tay trái ở vị trí cổ tay trái (bóng nằm trong lòng bàn tay khi chờ giao)
   drawHand(leftHandVis, lastLMLeft, lastLMLeftAt, leftHandState.pos);
 }
@@ -380,6 +382,8 @@ const paddleState = {
   pos: new THREE.Vector3(0, 1.2, PADDLE_Z), prev: new THREE.Vector3(0, 1.2, PADDLE_Z),
   vel: new THREE.Vector3(), speed: 0, seen: false, mode: 'mouse',
   quatTarget: new THREE.Quaternion(), prevZ: new THREE.Vector3(0, 0, 1),
+  pred: new THREE.Vector3(0, 1.2, PADDLE_Z), // vị trí HIỂN THỊ của vợt = pos + vận tốc × 40 ms (chỉ camera)
+  velSmooth: new THREE.Vector3(),            // vận tốc vợt làm mượt — nguồn của dự đoán
 };
 const leftHandState = { // tay trái cầm bóng (mặc định: vị trí chờ bên trái người chơi)
   pos: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3), prev: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3),
@@ -882,7 +886,21 @@ function animate(now) {
   paddleState.vel.copy(paddleState.pos).sub(paddleState.prev).divideScalar(Math.max(dt, 0.001));
   paddleState.speed = paddleState.speed * 0.6 + Math.min(paddleState.vel.length(), 15) * 0.4;
   paddleState.prev.copy(paddleState.pos);
-  playerPaddle.position.copy(paddleState.pos);
+  // BỘ LỌC DỰ ĐOÁN BÙ TRỄ ~40 ms (mục 2, 05/12) — CHỈ ở chế độ camera (chuột/demo gần như không trễ, dự đoán sẽ làm vợt vọt quá con trỏ).
+  // Vận tốc làm mượt theo khung hình để không giật khi kết quả tay về theo nhịp ~50 ms; dự đoán kẹp trong cùng giới hạn x/y/z của vợt.
+  if (paddleState.mode === 'camera' && paddleState.seen) {
+    paddleState.velSmooth.lerp(paddleState.vel, 0.35);
+    const lead = paddleState.velSmooth.clone().multiplyScalar(PREDICT_LEAD);
+    if (lead.length() > PREDICT_MAX) lead.setLength(PREDICT_MAX);
+    paddleState.pred.copy(paddleState.pos).add(lead);
+    paddleState.pred.x = THREE.MathUtils.clamp(paddleState.pred.x, -2.8, 2.8);
+    paddleState.pred.y = THREE.MathUtils.clamp(paddleState.pred.y, 0.3, 2.95);
+    paddleState.pred.z = THREE.MathUtils.clamp(paddleState.pred.z, 2.7, 6.35);
+  } else {
+    paddleState.velSmooth.set(0, 0, 0);
+    paddleState.pred.copy(paddleState.pos);
+  }
+  playerPaddle.position.copy(paddleState.pred);
   playerPaddle.quaternion.slerp(paddleState.quatTarget, paddleState.mode === 'camera' ? 0.55 : 0.2); // hướng vợt bám theo cổ tay
   if (!paddleState.seen && S.mode !== 'menu') playerPaddle.material && (playerPaddle.children.forEach(m => { m.material.transparent = true; m.material.opacity = 0.35; }));
   else playerPaddle.children.forEach(m => { m.material.transparent = false; m.material.opacity = 1; });
