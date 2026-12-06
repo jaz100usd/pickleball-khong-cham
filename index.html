@@ -41,6 +41,7 @@
 <div class="hud" id="hint"><span class="pill" id="hintText">Vung tay như cầm vợt — bóng bay về phía mình thì đánh trả qua lưới</span></div>
 <div id="btns">
   <button id="btnCam">📷 Bật camera</button>
+  <button id="btnCalib" class="ghost">📏 Đo lại tay</button>
   <button id="btnMouse" class="ghost">🖱️ Chơi bằng chuột</button>
   <button id="btnServe" class="ghost" style="display:none">🎾 Giao bóng</button>
 </div>
@@ -48,7 +49,7 @@
 <div id="overlay"><div class="card">
   <h1>🏓 Pickleball Không Chạm 3D</h1>
   <p><b>Bản mẫu test tay thật (04/12/2026).</b> Bàn tay của bạn <b>chính là cây vợt</b> — camera bắt tay, vung tay là đánh bóng. Đối thủ ảo cấp <b>Dễ</b>, tính điểm rally tới <b>11</b>.</p>
-  <p>✋ <b>Tay trái cầm bóng</b> — thả rơi cho bóng nảy · 🏓 <b>Tay phải cầm vợt</b> — vung <b>từ dưới lên</b>, đánh chéo sân như người chơi thật!<br>🔄 <b>Xoay cổ tay là vợt xoay theo</b>: giơ ngang vợt, đánh thuận tay/trái tay đều được. Vung nhẹ = bóng mềm sát lưới (dink), vung mạnh = bóng sâu.<br>↕️ <b>Đưa tay lại gần camera = vợt tiến sát lưới</b> (bắt vô-lê) · <b>rút tay ra xa = vợt lùi về cuối sân</b> (đỡ bóng sâu). Camera cũng tự xoay theo hướng bóng.<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: chuột là tay phải cầm vợt, phím <b>Cách (Space)</b> = tay trái thả bóng, <b>lăn bánh xe chuột</b> = vợt tiến/lùi.</p>
+  <p>✋ <b>Tay trái cầm bóng</b> — thả rơi cho bóng nảy · 🏓 <b>Tay phải cầm vợt</b> — vung <b>từ dưới lên</b>, đánh chéo sân như người chơi thật!<br>🔄 <b>Xoay cổ tay là vợt xoay theo</b>: giơ ngang vợt, đánh thuận tay/trái tay đều được. Vung nhẹ = bóng mềm sát lưới (dink), vung mạnh = bóng sâu.<br>↕️ <b>Đưa tay lại gần camera = vợt tiến sát lưới</b> (bắt vô-lê) · <b>rút tay ra xa = vợt lùi về cuối sân</b> (đỡ bóng sâu). Camera cũng tự xoay theo hướng bóng.<br>🥒 Bóng giao phải nảy 1 lần mới được đánh. Đánh ra ngoài / vào lưới là mất điểm.<br>🖱️ Không có camera? Bấm “Chơi bằng chuột”: chuột là tay phải cầm vợt, phím <b>Cách (Space)</b> = tay trái thả bóng, <b>lăn bánh xe chuột</b> = vợt tiến/lùi.<br>📏 <b>Lần đầu bật camera</b>: giơ tay phải xòe, duỗi thẳng, giữ yên 1 giây để game đo tay bạn — vợt sẽ căn theo cỡ tay và tầm với của riêng bạn (đã đo thì nhớ luôn, muốn đo lại bấm “📏 Đo lại tay”).</p>
   <button class="big" id="btnStartCam">📷 Bắt đầu bằng camera</button><br>
   <button class="small" id="btnStartMouse">🖱️ Chơi ngay bằng chuột</button>
   <p style="font-size:13px;opacity:.75">Sân đúng chuẩn thật 6,10 × 13,41 m · Vợt phóng to ×1,4 cho dễ trúng · Bóng to 10 cm có vòng báo điểm rơi</p>
@@ -100,6 +101,63 @@ const AI_Z = -5.2;                  // vị trí đứng mặc định của đ�
 const WIN_SCORE = 11;
 const PREDICT_LEAD = 0.04;          // bộ lọc dự đoán (05/12, mục 2): vợt hiển thị ở vị trí DỰ ĐOÁN trước ~40 ms theo vận tốc tay, bù trễ camera + suy luận, hết cảm giác "vợt đi sau tay"
 const PREDICT_MAX = 0.20;           // trần độ dời dự đoán — tránh vợt vọt quá khi tay giật/vung mạnh
+
+// ---------- Hiệu chuẩn theo người chơi (mục 3, 06/12) ----------
+// Lần đầu bật camera: giơ tay phải XÒE + DUỖI THẲNG, giữ yên 1 giây.
+// Game đo 2 thứ của chính người chơi: (a) cỡ tay ở tầm duỗi thẳng (scaleRef) để căn lại
+// chiều sâu vợt; (b) vị trí cổ tay lúc nghỉ (cx, cy) để căn lại tâm vùng di chuyển x/y.
+// Lưu localStorage, các lần sau dùng luôn không đo lại; bấm "📏 Đo lại tay" để đo lại.
+// Mặc định (chưa đo) TÁI TẠO ĐÚNG công thức cũ nên không đổi cảm giác chơi hiện tại:
+//   tx = (nx-0,5)*2*2,8 giữ nguyên; ty = 1,2 + (0,43-ny)*4,8 = (0,68-ny)*4,8; tz dùng mốc 0,115.
+const CALIB_KEY = 'pickleball-calib-v1';
+const CALIB_DEFAULTS = { scaleRef: 0.115, cx: 0.5, cy: 0.43 };
+let calib = { ...CALIB_DEFAULTS, done: false };
+try {
+  const saved = JSON.parse(localStorage.getItem(CALIB_KEY) || 'null');
+  if (saved && typeof saved.scaleRef === 'number' && typeof saved.cx === 'number' && typeof saved.cy === 'number') {
+    calib = { scaleRef: saved.scaleRef, cx: saved.cx, cy: saved.cy, done: true };
+  }
+} catch (e) {}
+window.__game.calib = calib;
+const calibRun = { active: false, holdMs: 0, lastWrist: null, lastT: 0, n: 0, sumScale: 0, sumX: 0, sumY: 0 };
+function calibScaleOf(lm) { // cỡ tay trên ảnh: trung bình (cổ tay→gốc ngón giữa) + (bề ngang lòng bàn tay)
+  return 0.5 * (Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y) + Math.hypot(lm[17].x - lm[5].x, lm[17].y - lm[5].y));
+}
+function calibHandOpen(lm) { // tay đang xòe (không nắm): ít nhất 1 ngón duỗi thẳng — đầu ngón xa cổ tay hơn đốt ngón
+  const d = (a) => Math.hypot(lm[a].x - lm[0].x, lm[a].y - lm[0].y);
+  return d(8) > d(6) || d(12) > d(10);
+}
+function calibSample(lm, now) {
+  if (!calibRun.active) return;
+  const wrist = lm[0];
+  if (!calibHandOpen(lm)) { // tay chưa xòe — chưa tính, nhắc người chơi xòe tay
+    calibRun.holdMs = 0; calibRun.n = 0; calibRun.sumScale = 0; calibRun.sumX = 0; calibRun.sumY = 0;
+    hintEl.textContent = '✋ Xòe các ngón tay ra, giữ tay yên nhé…';
+    return;
+  }
+  if (calibRun.lastWrist && Math.hypot(wrist.x - calibRun.lastWrist.x, wrist.y - calibRun.lastWrist.y) > 0.03) {
+    calibRun.holdMs = 0; calibRun.n = 0; calibRun.sumScale = 0; calibRun.sumX = 0; calibRun.sumY = 0; // tay còn di chuyển — đo lại từ đầu
+  }
+  calibRun.lastWrist = { x: wrist.x, y: wrist.y };
+  const dtMs = calibRun.lastT ? now - calibRun.lastT : 50;
+  calibRun.lastT = now;
+  calibRun.holdMs += Math.min(dtMs, 100);
+  calibRun.n++; calibRun.sumScale += calibScaleOf(lm); calibRun.sumX += wrist.x; calibRun.sumY += wrist.y;
+  hintEl.textContent = `📏 Đang đo tay bạn… ${Math.min(100, Math.round(calibRun.holdMs / 10))}% — giữ yên, tay xòe, duỗi thẳng`;
+  if (calibRun.holdMs >= 1000 && calibRun.n > 0) finishCalib();
+}
+function finishCalib() {
+  calib = { scaleRef: calibRun.sumScale / calibRun.n, cx: calibRun.sumX / calibRun.n, cy: calibRun.sumY / calibRun.n, done: true };
+  try { localStorage.setItem(CALIB_KEY, JSON.stringify({ ...calib, savedAt: new Date().toISOString() })); } catch (e) {}
+  window.__game.calib = calib;
+  calibRun.active = false;
+  hintEl.textContent = '✅ Đã đo xong tay bạn — chơi thôi!';
+  showBanner('✅ ĐÃ ĐO XONG', 'vợt đã căn theo tay bạn', 1600);
+}
+function startCalib() {
+  calibRun.active = true; calibRun.holdMs = 0; calibRun.n = 0; calibRun.sumScale = 0; calibRun.sumX = 0; calibRun.sumY = 0; calibRun.lastWrist = null; calibRun.lastT = 0;
+  hintEl.textContent = '📏 Giơ tay phải xòe, duỗi thẳng — giữ yên 1 giây để game đo tay bạn…';
+}
 const netH = x => NET.H_MID + (NET.H_EDGE - NET.H_MID) * Math.pow(Math.abs(x) / NET.HALF_LEN, 2);
 
 // ---------- Âm thanh WebAudio tối giản ----------
@@ -668,14 +726,17 @@ const _ba = new THREE.Vector3(), _bb = new THREE.Vector3(), _bx = new THREE.Vect
 function handToPaddle(lm) {
   // lm: 21 điểm mốc trên ảnh ĐÃ lật gương (khung selfie) — x dùng trực tiếp, nhãn tay là tay thật của người chơi
   const nx = lm[0].x, ny = lm[0].y;
-  const tx = THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8);
-  const ty = THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95); // tầm CAO nới mạnh (lệnh thầy 04/12): đưa tay lên cao là vợt phải lên cao nữa, đón được bóng bổng
+  // HIỆU CHUẨN THEO NGƯỜI CHƠI (mục 3, 06/12): tâm vùng di chuyển + mốc cỡ tay lấy từ lần đo
+  // của chính người chơi; chưa đo thì dùng mặc định — công thức cũ được tái tạo đúng.
+  const tx = THREE.MathUtils.clamp((nx - calib.cx) * 2 * 2.8, -2.8, 2.8);
+  const ty = THREE.MathUtils.clamp(1.2 + (calib.cy - ny) * 4.8, 0.3, 2.95); // tầm CAO nới mạnh (lệnh thầy 04/12): đưa tay lên cao là vợt phải lên cao nữa, đón được bóng bổng
   paddleState.pos.x += (tx - paddleState.pos.x) * 0.45;
   paddleState.pos.y += (ty - paddleState.pos.y) * 0.45;
   // CHIỀU SÂU (lệnh thầy 04/12): đưa tay LẠI GẦN camera = tay trông TO ra = vợt TIẾN về lưới; rút tay ra xa = tay nhỏ lại = vợt LÙI về cuối sân.
   // Đo bằng khoảng cách cổ tay→gốc ngón giữa + bề ngang lòng bàn tay (2 số này cứng, không đổi khi nắm/duỗi ngón).
-  const scale = 0.5 * (Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y) + Math.hypot(lm[17].x - lm[5].x, lm[17].y - lm[5].y));
-  const tz = THREE.MathUtils.clamp(PADDLE_Z - (scale - 0.115) * 22, 2.7, 6.35);
+  // Mốc so sánh là cỡ tay của chính người chơi lúc duỗi thẳng (calib.scaleRef), không còn mốc cứng 0,115 cho mọi người.
+  const scale = calibScaleOf(lm);
+  const tz = THREE.MathUtils.clamp(PADDLE_Z - (scale - calib.scaleRef) * 22, 2.7, 6.35);
   paddleState.pos.z += (tz - paddleState.pos.z) * 0.2; // chậm hơn x/y một nhịp cho khỏi giật
   // HƯỚNG VỢT THEO TAY THẬT (kiểu cầm continental của người chơi thật):
   // trục dọc vợt = hướng các ngón tay (cổ tay → gốc ngón giữa); mặt vợt = mặt lòng bàn tay.
@@ -694,9 +755,9 @@ function handToPaddle(lm) {
 }
 function handToWorld(lm) {
   const nx = lm[0].x, ny = lm[0].y; // ảnh đã lật gương ở khâu suy luận
-  return {
-    x: THREE.MathUtils.clamp((nx - 0.5) * 2 * 2.8, -2.8, 2.8),
-    y: THREE.MathUtils.clamp((0.68 - ny) * 4.8, 0.3, 2.95),
+  return { // tay trái cũng căn theo tâm đã hiệu chuẩn (mặc định tái tạo đúng công thức cũ)
+    x: THREE.MathUtils.clamp((nx - calib.cx) * 2 * 2.8, -2.8, 2.8),
+    y: THREE.MathUtils.clamp(1.2 + (calib.cy - ny) * 4.8, 0.3, 2.95),
   };
 }
 
@@ -760,7 +821,7 @@ function onHandResults(res) {
     else if (!right) right = lm; else left = lm;
   });
   if (!right && left) { right = left; left = null; } // chỉ thấy tay trái → tạm cho cầm vợt để không kẹt game
-  if (right) { lastLM = right; lastLMAt = performance.now(); handToPaddle(right); }
+  if (right) { lastLM = right; lastLMAt = performance.now(); handToPaddle(right); if (calibRun.active) calibSample(right, performance.now()); }
   if (left) {
     lastLMLeft = left; lastLMLeftAt = performance.now();
     const w = handToWorld(left);
@@ -793,7 +854,8 @@ async function startCamera() {
     }
     paddleState.mode = 'camera';
     document.getElementById('btnCam').textContent = '📷 Camera đang bật';
-    hintEl.textContent = 'Giơ 1 bàn tay trước camera — tay bạn chính là vợt!';
+    if (!calib.done) startCalib(); // mục 3: chưa đo tay thì đo ngay lần đầu bật camera
+    else hintEl.textContent = 'Giơ 1 bàn tay trước camera — tay bạn chính là vợt!';
     (async function loop() {
       if (!camStream) return;
       try {
@@ -839,6 +901,12 @@ addEventListener('wheel', e => { // chuột: lăn bánh xe = vợt tiến về l
   paddleState.pos.z = THREE.MathUtils.clamp(paddleState.pos.z + Math.sign(e.deltaY) * -0.35, 2.7, 6.35);
 }, { passive: true });
 document.getElementById('btnCam').onclick = () => { document.getElementById('overlay').style.display = 'none'; S.mode === 'menu' && startServe(); startCamera(); };
+document.getElementById('btnCalib').onclick = () => { // đo lại tay (mục 3): chỉ khi đang chơi bằng camera
+  if (paddleState.mode !== 'camera') { hintEl.textContent = 'Bật camera trước rồi bấm “Đo lại tay” nhé.'; return; }
+  try { localStorage.removeItem(CALIB_KEY); } catch (e) {}
+  calib = { ...CALIB_DEFAULTS, done: false }; window.__game.calib = calib;
+  startCalib();
+};
 document.getElementById('btnMouse').onclick = () => { document.getElementById('overlay').style.display = 'none'; if (S.mode === 'menu') startServe(); startMouseMode(); };
 btnServe.onclick = () => releaseBall('toss');
 document.getElementById('btnStartCam').onclick = () => { document.getElementById('overlay').style.display = 'none'; startServe(); startCamera(); };
@@ -944,7 +1012,7 @@ function animate(now) {
   ai.position.y = Math.sin(now / 500) * 0.02;
   renderer.render(scene, camera);
   if ((now | 0) % 500 < 20) {
-    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, handCheck: handCheck.ready ? handCheck : null, err: errEl.textContent.slice(0, 200) });
+    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, handCheck: handCheck.ready ? handCheck : null, calib: calib.done ? { scaleRef: +calib.scaleRef.toFixed(3), cx: +calib.cx.toFixed(2), cy: +calib.cy.toFixed(2) } : null, calibActive: calibRun.active, err: errEl.textContent.slice(0, 200) });
   }
 }
 updateHUD();
