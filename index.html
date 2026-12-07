@@ -95,7 +95,10 @@ initHandLandmarker();
 // ---------- Hằng số (đúng mô tả đã duyệt) ----------
 const COURT = { W: 6.10, L: 13.41, HALF_W: 3.05, HALF_L: 6.705, KITCHEN: 2.13 };
 const NET = { HALF_LEN: 3.35, H_EDGE: 0.914, H_MID: 0.86 };
-const GRAV = 9.8, BOUNCE = 0.62, BALL_R = 0.05, MAX_SPEED = 18;
+const GRAV = 9.8, BOUNCE = 0.50, BALL_R = 0.05, MAX_SPEED = 18;
+// Vật lý bóng giống thật (mục 4, 07/12): bóng pickleball nhẹ, có lỗ — cản không khí bậc 2
+// làm bóng bay nhanh rồi chết nhanh, rớt gắt sau đỉnh; độ nảy thấp; xoáy Magnus theo cú bẻ cổ tay.
+const DRAG_K = 0.045, MAGNUS = 0.08;
 const PADDLE_Z = 5.6;               // vợt người chơi (mặt phẳng z cố định, di chuyển x/y)
 const AI_Z = -5.2;                  // vị trí đứng mặc định của đối thủ
 const WIN_SCORE = 11;
@@ -465,21 +468,50 @@ function updateHUD() {
   window.__game.ball = [ballState.pos.x, ballState.pos.y, ballState.pos.z].map(v => +v.toFixed(2));
 }
 
-// ---------- Tính cú đánh tới điểm đích ----------
-function computeShot(from, to, speedH) {
+// ---------- Tính cú đánh tới điểm đích (có bù cản không khí + xoáy) ----------
+// Mô phỏng đường bay thật (cản bậc 2 + trọng lực + Magnus) cho tới khi chạm đất y=0.
+function simulateFlight(p, v, spin) {
+  let x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, vz = v.z;
+  const h = 1 / 240;
+  for (let t = 0; t < 3; t += h) {
+    const sp = Math.hypot(vx, vy, vz);
+    const dk = DRAG_K * sp * h;
+    vx -= vx * dk; vy -= vy * dk; vz -= vz * dk;
+    vy -= GRAV * h;
+    vy -= spin * MAGNUS * Math.hypot(vx, vz) * h; // topspin (+) kéo bóng cắm xuống, backspin (−) giữ bóng bay lâu hơn
+    x += vx * h; y += vy * h; z += vz * h;
+    if (y <= 0) return new THREE.Vector3(x, 0, z);
+  }
+  return null;
+}
+function computeShot(from, to, speedH, spin = 0) {
   const dx = to.x - from.x, dz = to.z - from.z;
   const d = Math.hypot(dx, dz) || 0.01;
-  const T = d / speedH;
-  return new THREE.Vector3(dx / T, (to.y - from.y + 0.5 * GRAV * T * T) / T, dz / T);
+  const T = d / speedH; // giữ nguyên thời gian bay/vòm như công thức cũ — chỉ tăng tốc ngang để bù cản
+  const vy = (to.y - from.y + 0.5 * GRAV * T * T) / T;
+  const mkV = s => new THREE.Vector3(dx / T * s, vy, dz / T * s);
+  let v = mkV(1);
+  const landDist = vv => {
+    const land = simulateFlight(from, vv, spin);
+    return land ? Math.hypot(land.x - from.x, land.z - from.z) : 0;
+  };
+  if (landDist(v) >= d - 0.05) return v; // cản không đáng kể thì giữ công thức cũ
+  // Tìm hệ số tăng tốc ngang bằng chia đôi (đơn điệu: càng nhanh càng bay xa) — 12 vòng là đủ
+  let lo = 1, hi = 2.2;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    v = mkV(mid);
+    const dl = landDist(v);
+    if (Math.abs(dl - d) < 0.05) break;
+    if (dl < d) lo = mid; else hi = mid;
+  }
+  const sp = v.length();
+  if (sp > 22) v.multiplyScalar(22 / sp); // chốt an toàn
+  return v;
 }
 function predictLanding(p, v) {
-  // thời gian chạm đất y=0 (giải bậc 2, bỏ qua cản cho vòng báo)
-  const a = -GRAV / 2, b = v.y, c = p.y;
-  const disc = b * b - 4 * a * c;
-  if (disc < 0) return null;
-  const t = Math.max((-b - Math.sqrt(disc)) / (2 * a), (-b + Math.sqrt(disc)) / (2 * a));
-  if (t <= 0) return null;
-  return new THREE.Vector3(p.x + v.x * t, 0, p.z + v.z * t);
+  // mô phỏng cùng vật lý với stepBall (cản + xoáy) để AI/vòng báo/demo đón đúng điểm rơi
+  return simulateFlight(p, v, ballState.spin);
 }
 
 // ---------- Giao bóng / kết điểm ----------
@@ -488,7 +520,7 @@ function startServe() {
   S.ballInHand = S.server === 'player'; // bóng nằm trong TAY TRÁI chờ thả/ném
   if (S.server === 'ai') ballState.pos.set(ai.position.x, 1.05, AI_Z + 0.4);
   else ballState.pos.copy(leftHandState.pos);
-  ballState.vel.set(0, 0, 0);
+  ballState.vel.set(0, 0, 0); ballState.spin = 0;
   btnServe.style.display = S.server === 'player' ? 'inline-block' : 'none';
   btnServe.textContent = '🖐️ Thả bóng (tay trái)';
   hintEl.textContent = S.server === 'player'
@@ -570,17 +602,21 @@ function playerShoot(isServe) {
   _pn.set(0, 0, -1).applyQuaternion(playerPaddle.quaternion); // pháp tuyến mặt đánh (hướng về lưới)
   const b = ballState.pos;
   if (_pn.z > 0.25) { // mặt vợt quay ngược về phía mình = đánh trượt kiểu thật: bóng chỉ nảy yếu tại chỗ
-    ballState.vel.set(paddleState.vel.x * 0.3, 1.8, -1.0);
+    ballState.vel.set(paddleState.vel.x * 0.3, 1.8, -1.0); ballState.spin = 0;
     showBanner('😅 MẶT VỢT NGƯỢC!', 'xoay cổ tay cho mặt vợt hướng qua lưới nhé', 900);
     return false;
   }
   const swing = paddleState.speed;
+  // XOÁY THEO CÚ BẺ CỔ TAY (mục 4, 07/12): vung lên (+vy) + mặt vợt úp xuống (−pn.y) = topspin;
+  // chặt xuống / mặt vợt ngửa = backspin. Xoáy ảnh hưởng đường bay (Magnus) và cú nảy sau đó.
+  const spin = THREE.MathUtils.clamp(paddleState.vel.y * 0.3 - _pn.y * 0.8, -1, 1);
+  ballState.spin = spin;
   let target, speedH;
   if (isServe) { target = new THREE.Vector3((b.x > 0 ? -1 : 1) * 1.6, 0, -4.9); speedH = 7.5; } // giao chéo, sâu vào ô giao như HLV dạy
   else if (swing < 2.5) { target = new THREE.Vector3(THREE.MathUtils.clamp(b.x * 0.7 + paddleState.vel.x * 0.35, -2.6, 2.6), 0, -1.3); speedH = 5.5; } // dink mềm sát lưới
   else if (swing < 6) { target = new THREE.Vector3(THREE.MathUtils.clamp(b.x * 0.8 + paddleState.vel.x * 0.4, -2.8, 2.8), 0, -3.9); speedH = 8.5; }
   else { target = new THREE.Vector3(THREE.MathUtils.clamp(b.x * 0.8 + paddleState.vel.x * 0.45, -2.9, 2.9), 0, -5.7); speedH = 12; } // drive sâu
-  ballState.vel.copy(computeShot(b, target, speedH));
+  ballState.vel.copy(computeShot(b, target, speedH, spin));
   return true;
 }
 function playerHitCheck(now) {
@@ -651,12 +687,13 @@ function aiUpdate(dt, now) {
     S.aiSwingStart = now;
     if (Math.random() < 0.18) { // 18% tự đánh hỏng (cấp Dễ)
       ballState.vel.set((Math.random() - 0.5) * 4, 1.2, -3.5); // đánh vào lưới / ra ngoài
-      ballState.vel.y = 0.8;
+      ballState.vel.y = 0.8; ballState.spin = 0;
     } else {
       const high = b.y > 1.1;
       const tx = THREE.MathUtils.clamp((Math.random() * 2 - 1) * 2.5 + (Math.random() * 2 - 1) * 1.2, -2.9, 2.9);
       const tz = 3.5 + Math.random() * 2.5;
-      ballState.vel.copy(computeShot(b, new THREE.Vector3(tx, 0, tz), high ? 12.5 : 9));
+      ballState.spin = high ? 0.4 : (Math.random() * 0.6 - 0.3); // smash xoáy xuống, bóng thường xoáy nhẹ ngẫu nhiên
+      ballState.vel.copy(computeShot(b, new THREE.Vector3(tx, 0, tz), high ? 12.5 : 9, ballState.spin));
       if (high) showBanner('💥 SMASH!', '', 700);
     }
     S.lastHit = 'ai'; S.bounces = 0; S.rally++;
@@ -670,17 +707,23 @@ function aiUpdate(dt, now) {
 function stepBall(dt) {
   const b = ballState.pos, v = ballState.vel;
   if (S.mode !== 'rally') return;
+  // CẢN KHÔNG KHÍ BẬC 2 (bóng nhẹ có lỗ): bay nhanh thì chết nhanh, rớt gắt sau đỉnh — khác hẳn cản tuyến tính 8%/s cũ
+  const sp = v.length();
+  if (sp > 0.01) { const dk = DRAG_K * sp * dt; v.addScaledVector(v, -dk); }
   v.y -= GRAV * dt;
-  v.multiplyScalar(1 - 0.08 * dt); // cản không khí bóng nhựa
+  // XOÁY MAGNUS: topspin (+) kéo bóng cắm xuống, backspin (−) giữ bóng bay lâu hơn
+  v.y -= ballState.spin * MAGNUS * Math.hypot(v.x, v.z) * dt;
   b.addScaledVector(v, dt);
   // lưới: cắt mặt phẳng z=0 dưới chiều cao lưới
   if (Math.sign(b.z) !== Math.sign(b.z - v.z * dt) && Math.abs(b.x) < NET.HALF_LEN && b.y < netH(b.x)) {
     endPoint(S.lastHit === 'player' ? 'ai' : 'player', 'VÀO LƯỚI!', 'bóng chạm lưới rơi xuống');
     v.z *= -0.15; v.x *= 0.5; return;
   }
-  // nảy sân
+  // nảy sân — độ nảy thấp kiểu bóng thật; topspin đá bóng lao tới, backspin hãm lại
   if (b.y <= BALL_R && v.y < 0) {
-    b.y = BALL_R; v.y = -v.y * BOUNCE; v.x *= 0.92; v.z *= 0.92;
+    b.y = BALL_R; v.y = -v.y * BOUNCE;
+    const hKeep = 0.88 + 0.12 * ballState.spin; // topspin giữ tốc độ ngang, backspin hãm
+    v.x *= hKeep; v.z *= hKeep;
     sfx.bounce();
     const side = b.z > 0 ? 'player' : 'ai';
     const inCourt = Math.abs(b.x) <= COURT.HALF_W && Math.abs(b.z) <= COURT.HALF_L;
