@@ -177,11 +177,45 @@ function beep(freq, dur = 0.07, type = 'sine', vol = 0.12) {
   } catch (e) {}
 }
 const sfx = {
-  hit: () => beep(520, 0.06, 'square', 0.10),
+  hit: (force) => pop(force == null ? 3 : force), // "pốp" theo lực vung (mục 5, 08/12) — thay tiếng beep cố định cũ
   bounce: () => beep(180, 0.08, 'sine', 0.14),
   score: () => { beep(660, 0.09, 'sine', 0.14); setTimeout(() => beep(880, 0.12, 'sine', 0.14), 90); },
   fault: () => beep(220, 0.18, 'sawtooth', 0.08),
 };
+// Tiếng "pốp" của vợt pickleball thật (mục 5, 08/12): 1 cú nổ nhiễu ngắn qua lọc dải
+// + 1 tiếng trầm "thụp" ở tần số thấp. Vung càng mạnh → càng to, càng sắc (tần lọc cao hơn);
+// vung nhẹ (dink) → "pốp" nhỏ, trầm. force = tốc độ vung vợt (m/s), ~0–12.
+let _noiseBuf = null;
+function pop(force = 3) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === 'suspended') AC.resume();
+    const f = THREE.MathUtils.clamp(force, 0, 12);
+    const t = AC.currentTime;
+    if (!_noiseBuf) {
+      _noiseBuf = AC.createBuffer(1, Math.ceil(AC.sampleRate * 0.09), AC.sampleRate);
+      const d = _noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    }
+    const vol = 0.10 + (f / 12) * 0.28; // 0,10 (dink nhẹ) → 0,38 (drive mạnh)
+    const src = AC.createBufferSource(); src.buffer = _noiseBuf;
+    const bp = AC.createBiquadFilter(); bp.type = 'bandpass';
+    bp.frequency.value = 700 + f * 90; // 700 Hz → ~1.800 Hz
+    bp.Q.value = 1.1;
+    const g = AC.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+    src.connect(bp).connect(g).connect(AC.destination); src.start(t); src.stop(t + 0.09);
+    // tiếng trầm "thụp" đi kèm — càng mạnh càng trầm và rõ
+    const o = AC.createOscillator(), g2 = AC.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(230 - f * 6, t);
+    o.frequency.exponentialRampToValueAtTime(90, t + 0.07);
+    g2.gain.setValueAtTime(vol * 0.9, t);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    o.connect(g2).connect(AC.destination); o.start(t); o.stop(t + 0.10);
+    window.__game.lastPop = { force: +f.toFixed(1), vol: +vol.toFixed(2) };
+  } catch (e) {}
+}
 
 // ---------- Renderer / scene / camera ----------
 const app = document.getElementById('app');
@@ -321,12 +355,26 @@ const ball = new THREE.Mesh(
 );
 ball.castShadow = true; scene.add(ball);
 const trailGeo = new THREE.BufferGeometry();
-const TRAIL_N = 14, trailPos = new Float32Array(TRAIL_N * 3);
+const TRAIL_N = 26, trailPos = new Float32Array(TRAIL_N * 3);
+const trailCol = new Float32Array(TRAIL_N * 3);
+{ // vệt mờ dần về đuôi (mục 5, 08/12): đầu vàng tươi → đuôi chìm vào nền trời; dài gần gấp đôi (14 → 26 điểm) cho dễ theo dõi đường bóng
+  const head = new THREE.Color(0xe6ff5e), tail = new THREE.Color(0x2a3a08);
+  for (let i = 0; i < TRAIL_N; i++) {
+    const c = tail.clone().lerp(head, 1 - i / (TRAIL_N - 1));
+    trailCol[i * 3] = c.r; trailCol[i * 3 + 1] = c.g; trailCol[i * 3 + 2] = c.b;
+  }
+}
 trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
-const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xd8f34e, transparent: true, opacity: 0.55 }));
+trailGeo.setAttribute('color', new THREE.BufferAttribute(trailCol, 3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85 }));
 scene.add(trail);
 const ring = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.2, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
 ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false; scene.add(ring);
+// Bóng đổ hình tròn dưới bóng thật (mục 5, 08/12) — bóng càng cao thì bóng đổ càng to + càng mờ,
+// mắt nhìn là biết ngay bóng đang ở đâu và sắp rơi chỗ nào; bổ sung cho bóng đổ thật của mặt trời
+// (vốn mờ khi bóng bay cao). Chỉ hiện khi bóng đang chơi (rally/giao/nảy chờ điểm).
+const blob = new THREE.Mesh(new THREE.CircleGeometry(0.17, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+blob.rotation.x = -Math.PI / 2; blob.position.y = 0.015; blob.visible = false; scene.add(blob);
 
 // ---------- Đối thủ ảo (nhân vật 3D thật từ thư viện nhân vật của nhà) ----------
 const ai = new THREE.Group();
@@ -450,6 +498,15 @@ const leftHandState = { // tay trái cầm bóng (mặc định: vị trí chờ
   pos: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3), prev: new THREE.Vector3(-1.5, 1.05, PADDLE_Z - 0.3),
   vel: new THREE.Vector3(), seen: false, pinchClosed: false,
 };
+// Vợt rung nhẹ sau cú đánh mạnh (mục 5, 08/12): t = 1 lúc chạm rồi tắt dần trong ~150 ms,
+// biên độ tối đa ~4,5 cm. Chỉ rung khi vung vừa/mạnh (swing ≥ 4 m/s) — dink nhẹ không rung.
+const paddleShake = { t: 0, amp: 0 };
+function paddleShakeStart(swing) {
+  if (swing < 4) return;
+  paddleShake.amp = Math.min(0.012 + swing * 0.0025, 0.045);
+  paddleShake.t = 1;
+  try { if (navigator.vibrate) navigator.vibrate(25); } catch (e) {} // rung tay cầm trên điện thoại (nếu máy hỗ trợ)
+}
 const scoreEl = document.getElementById('score'), rallyEl = document.getElementById('rally'),
   bannerEl = document.getElementById('banner'), subEl = document.getElementById('sub'),
   hintEl = document.getElementById('hintText'), btnServe = document.getElementById('btnServe');
@@ -627,7 +684,7 @@ function playerHitCheck(now) {
     if (paddleContact()) {
       if (playerShoot(true)) {
         S.mode = 'rally'; S.lastHit = 'player'; S.bounces = 0; S.serveFault = false; S.servePending = false; S.lastPlayerHitAt = now;
-        sfx.hit();
+        sfx.hit(paddleState.speed); paddleShakeStart(paddleState.speed);
         hintEl.textContent = 'Bóng giao phải nảy 1 lần bên sân đối thủ nhé!';
         updateHUD();
       } else S.lastPlayerHitAt = now;
@@ -642,7 +699,7 @@ function playerHitCheck(now) {
     if (playerShoot(false)) {
       S.lastHit = 'player'; S.bounces = 0; S.serveFault = false; S.lastPlayerHitAt = now;
       S.rally++; S.bestRally = Math.max(S.bestRally, S.rally);
-      sfx.hit(); updateHUD();
+      sfx.hit(paddleState.speed); paddleShakeStart(paddleState.speed); updateHUD();
     } else S.lastPlayerHitAt = now;
   }
 }
@@ -685,6 +742,7 @@ function aiUpdate(dt, now) {
       endPoint('player', 'ĐỐI THỦ ĐÁNH TRƯỚC KHI NẢY!', 'bóng giao phải nảy 1 lần đã'); return;
     }
     S.aiSwingStart = now;
+    let aiShot = 3; // lực vung của AI cho tiếng "pốp" (mục 5): đánh hỏng nhẹ = 3, thường = 9, smash = 12
     if (Math.random() < 0.18) { // 18% tự đánh hỏng (cấp Dễ)
       ballState.vel.set((Math.random() - 0.5) * 4, 1.2, -3.5); // đánh vào lưới / ra ngoài
       ballState.vel.y = 0.8; ballState.spin = 0;
@@ -694,10 +752,11 @@ function aiUpdate(dt, now) {
       const tz = 3.5 + Math.random() * 2.5;
       ballState.spin = high ? 0.4 : (Math.random() * 0.6 - 0.3); // smash xoáy xuống, bóng thường xoáy nhẹ ngẫu nhiên
       ballState.vel.copy(computeShot(b, new THREE.Vector3(tx, 0, tz), high ? 12.5 : 9, ballState.spin));
+      aiShot = high ? 12 : 9;
       if (high) showBanner('💥 SMASH!', '', 700);
     }
     S.lastHit = 'ai'; S.bounces = 0; S.rally++;
-    sfx.hit(); updateHUD();
+    sfx.hit(aiShot); updateHUD();
   }
   if (S.lastHit !== 'player') S.aiHasSwung = false;
   if (S.mode === 'serve' && S.server === 'ai' && now >= S.aiSwingAt) doAIServe();
@@ -1012,6 +1071,12 @@ function animate(now) {
     paddleState.pred.copy(paddleState.pos);
   }
   playerPaddle.position.copy(paddleState.pred);
+  if (paddleShake.t > 0) { // vợt rung sau cú đánh mạnh (mục 5, 08/12) — biên độ tắt dần trong ~150 ms
+    const a = paddleShake.amp * paddleShake.t;
+    playerPaddle.position.x += (Math.random() - 0.5) * a;
+    playerPaddle.position.y += (Math.random() - 0.5) * a;
+    paddleShake.t = Math.max(0, paddleShake.t - dt * 6.5);
+  }
   playerPaddle.quaternion.slerp(paddleState.quatTarget, paddleState.mode === 'camera' ? 0.55 : 0.2); // hướng vợt bám theo cổ tay
   if (!paddleState.seen && S.mode !== 'menu') playerPaddle.material && (playerPaddle.children.forEach(m => { m.material.transparent = true; m.material.opacity = 0.35; }));
   else playerPaddle.children.forEach(m => { m.material.transparent = false; m.material.opacity = 1; });
@@ -1044,6 +1109,15 @@ function animate(now) {
   trailPos[0] = ballState.pos.x; trailPos[1] = ballState.pos.y; trailPos[2] = ballState.pos.z;
   trailGeo.attributes.position.needsUpdate = true;
   ball.position.copy(ballState.pos);
+  // bóng đổ theo bóng (mục 5, 08/12): bóng càng cao thì bóng đổ càng loang to + càng mờ
+  if (S.mode === 'rally' || S.mode === 'serveToss' || S.mode === 'point') {
+    blob.visible = true;
+    blob.position.x = ballState.pos.x; blob.position.z = ballState.pos.z;
+    const bh = THREE.MathUtils.clamp(ballState.pos.y, 0, 5);
+    const bs = 1 + bh * 0.35;
+    blob.scale.set(bs, bs, 1);
+    blob.material.opacity = THREE.MathUtils.clamp(0.38 - bh * 0.055, 0.10, 0.38);
+  } else blob.visible = false;
   // camera nghiêng nhẹ theo vợt
   // CAMERA XOAY THEO BÓNG (lệnh thầy 04/12): bóng qua phải thì camera quay mạnh qua phải để luôn nhìn thấy bóng, qua trái thì ngược lại — như người chơi ngoái đầu theo bóng.
   camYaw.x += (ballState.pos.x - camYaw.x) * 0.09;
@@ -1055,7 +1129,7 @@ function animate(now) {
   ai.position.y = Math.sin(now / 500) * 0.02;
   renderer.render(scene, camera);
   if ((now | 0) % 500 < 20) {
-    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, handCheck: handCheck.ready ? handCheck : null, calib: calib.done ? { scaleRef: +calib.scaleRef.toFixed(3), cx: +calib.cx.toFixed(2), cy: +calib.cy.toFixed(2) } : null, calibActive: calibRun.active, err: errEl.textContent.slice(0, 200) });
+    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, ball: window.__game.ball, lastPop: window.__game.lastPop || null, handCheck: handCheck.ready ? handCheck : null, calib: calib.done ? { scaleRef: +calib.scaleRef.toFixed(3), cx: +calib.cx.toFixed(2), cy: +calib.cy.toFixed(2) } : null, calibActive: calibRun.active, err: errEl.textContent.slice(0, 200) });
   }
 }
 updateHUD();
