@@ -429,6 +429,9 @@ new GLTFLoader().load('doi-thu.glb', g => {
 // ---------- Bàn tay ảo của người chơi (21 khớp như Mạch Điện AI — ôm cán vợt) ----------
 const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const handSkin = new THREE.MeshStandardMaterial({ color: 0xf2c89b, roughness: 0.75 });
+// Lòng bàn tay + ống tay áo như tay ảo Bóng Rổ 3D (thầy lệnh 09/12): áo xanh đậm, viền vàng
+const handSleeve = new THREE.MeshStandardMaterial({ color: 0x14418f, roughness: 0.85 });
+const handTrim = new THREE.MeshStandardMaterial({ color: 0xffb52e, roughness: 0.7 });
 const jointGeo = new THREE.SphereGeometry(0.023, 10, 8);
 const boneGeo = new THREE.CylinderGeometry(0.017, 0.017, 1, 6);
 function makeHandVisual() {
@@ -436,7 +439,13 @@ function makeHandVisual() {
   const joints = [], bones = [];
   for (let i = 0; i < 21; i++) { const j = new THREE.Mesh(jointGeo, handSkin); j.castShadow = true; grp.add(j); joints.push(j); }
   HAND_BONES.forEach(() => { const b = new THREE.Mesh(boneGeo, handSkin); b.castShadow = true; grp.add(b); bones.push(b); });
-  return { grp, joints, bones };
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.028, 0.098), handSkin);
+  palm.castShadow = true; grp.add(palm);
+  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.052, 0.17, 12), handSleeve);
+  cuff.castShadow = true; grp.add(cuff);
+  const trim = new THREE.Mesh(new THREE.CylinderGeometry(0.053, 0.053, 0.03, 12), handTrim);
+  grp.add(trim);
+  return { grp, joints, bones, palm, cuff, trim };
 }
 const playerHandVis = makeHandVisual(); // tay phải — cầm vợt
 const leftHandVis = makeHandVisual();   // tay trái — cầm bóng
@@ -451,6 +460,7 @@ const GRIP_POSE = [
 ].map(a => new THREE.Vector3(a[0], a[1], a[2]));
 let lastLM = null, lastLMAt = 0, lastLMLeft = null, lastLMLeftAt = 0;
 const _hv2 = new THREE.Vector3(), _hup = new THREE.Vector3(0, 1, 0);
+const _hx = new THREE.Vector3(), _hy = new THREE.Vector3(), _hz = new THREE.Vector3(), _hd = new THREE.Vector3(), _hm = new THREE.Matrix4();
 // Độ lệch các khớp theo KÍCH THƯỚC TAY THẬT (chuẩn hoá: cổ tay → gốc ngón giữa = 10,5 cm)
 // — tay đưa gần hay xa camera thì tay ảo vẫn đúng 1 cỡ, không phình to theo khung hình nữa
 function handOffsets(lm) {
@@ -479,6 +489,20 @@ function drawHand(vis, lm, lmAt, anchor) {
     bone.scale.set(1, Math.max(a.distanceTo(b), 0.001), 1);
     bone.quaternion.setFromUnitVectors(_hup, _hv2.copy(b).sub(a).normalize());
   });
+  // Lòng bàn tay: tâm + định hướng từ cổ tay / gốc ngón trỏ / gốc ngón út (như poseHand của Bóng Rổ)
+  vis.palm.position.copy(pts[0]).add(pts[5]).add(pts[9]).add(pts[17]).multiplyScalar(0.25);
+  _hx.subVectors(pts[17], pts[5]).normalize();          // trục ngang qua các gốc ngón
+  _hz.subVectors(pts[9], pts[0]).normalize();           // trục dọc cổ tay -> gốc ngón giữa
+  _hy.crossVectors(_hx, _hz).normalize();               // pháp tuyến lòng tay
+  _hz.crossVectors(_hy, _hx).normalize();
+  _hm.makeBasis(_hx, _hy, _hz);
+  vis.palm.quaternion.setFromRotationMatrix(_hm);
+  // Ống tay áo: kéo dài từ cổ tay ngược hướng ngón giữa, viền vàng ở gần cổ tay
+  _hd.subVectors(pts[0], pts[9]).normalize();
+  vis.cuff.position.copy(pts[0]).addScaledVector(_hd, 0.10);
+  vis.cuff.quaternion.setFromUnitVectors(_hup, _hd);
+  vis.trim.position.copy(pts[0]).addScaledVector(_hd, 0.035);
+  vis.trim.quaternion.copy(vis.cuff.quaternion);
   vis.grp.visible = S.mode !== 'menu';
 }
 function updateHands() {
