@@ -93,6 +93,32 @@ async function initHandLandmarker() {
 }
 initHandLandmarker();
 
+// ---------- Engine bắt thân người MỚI (PoseLandmarker, world landmarks theo mét) — GĐ2 NGÀY 1 (10/12): chạy SONG SONG với engine tay, chỉ ĐO, chưa lái game. Ngày 2 mới cho thân người lái nhân vật/vợt (sau khi thầy test thân thật và số đo ổn). ----------
+let poseEngine = null;
+const poseCheck = { ready: false, frames: 0, stepX: null, hipY: null, torsoM: null, reachM: null, leanDeg: null, maxReachM: 0, minTorsoM: 0, err: '' };
+window.__game.poseCheck = poseCheck;
+async function initPoseLandmarker() {
+  try {
+    const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const modelPath = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+    const opts = {
+      baseOptions: { modelAssetPath: modelPath, delegate: 'GPU' },
+      runningMode: 'VIDEO', numPoses: 1,
+      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    };
+    let detector = null;
+    try {
+      detector = await vision.PoseLandmarker.createFromOptions(fileset, opts);
+    } catch (e) { // máy không có GPU/WebGL thì dùng CPU
+      detector = await vision.PoseLandmarker.createFromOptions(fileset, { ...opts, baseOptions: { modelAssetPath: modelPath, delegate: 'CPU' } });
+    }
+    poseEngine = { detector, ready: true };
+    poseCheck.ready = true;
+  } catch (e) { poseCheck.err = 'PoseLandmarker: ' + (e.message || e); }
+}
+initPoseLandmarker();
+
 // ---------- Hằng số (đúng mô tả đã duyệt) ----------
 const COURT = { W: 6.10, L: 13.41, HALF_W: 3.05, HALF_L: 6.705, KITCHEN: 2.13 };
 const NET = { HALF_LEN: 3.35, H_EDGE: 0.914, H_MID: 0.86 };
@@ -983,6 +1009,45 @@ function compareHandEngines(res2) {
   handCheck.maxPosDeltaM = Math.max(handCheck.maxPosDeltaM, handCheck.posDeltaM);
   handCheck.maxQuatDeltaDeg = Math.max(handCheck.maxQuatDeltaDeg, handCheck.quatDeltaDeg);
 }
+
+// ---------- Đo thân người (GĐ2 NGÀY 1: chỉ đo, không lái game) ----------
+// PoseLandmarker đo 4 tín hiệu để ngày 2 lái nhân vật/vợt: bước ngang (stepX — điểm
+// giữa 2 vai, cùng hệ mét sân như tay để thân và tay khớp nhau), cúi người (hipY +
+// torsoM — vai→hông theo mét thật: cúi thì hông hạ thấp trên ảnh, torsoM ngắn lại),
+// vươn tay (reachM — vai phải→cổ tay phải theo mét thật), nghiêng người (leanDeg —
+// độ nghiêng đường vai trên ảnh). Chỉ có nghĩa khi camera thấy được thân người.
+const _ps = new THREE.Vector3(), _ph = new THREE.Vector3(), _pw = new THREE.Vector3(), _psh = new THREE.Vector3();
+function measurePose(cv) {
+  if (!poseEngine || !poseEngine.ready) return;
+  let res = null;
+  try { res = poseEngine.detector.detectForVideo(cv, performance.now()); } catch (e) { return; }
+  if (!res || !res.landmarks || !res.landmarks.length || !res.worldLandmarks || !res.worldLandmarks.length) return;
+  const lm = res.landmarks[0], wlm = res.worldLandmarks[0];
+  if (!lm || !wlm || lm.length < 25 || wlm.length < 25) return;
+  // bước ngang: điểm giữa 2 vai trên ảnh đã lật gương — cùng công thức tx của tay
+  const midX = (lm[11].x + lm[12].x) / 2;
+  const stepX = THREE.MathUtils.clamp((midX - calib.cx) * 2 * 2.8, -2.8, 2.8);
+  // cúi người: hông hạ thấp trên ảnh (hipY tăng) + thân vai→hông ngắn lại (torsoM giảm)
+  const hipY = (lm[23].y + lm[24].y) / 2;
+  _ps.set((wlm[11].x + wlm[12].x) / 2, (wlm[11].y + wlm[12].y) / 2, (wlm[11].z + wlm[12].z) / 2);
+  _ph.set((wlm[23].x + wlm[24].x) / 2, (wlm[23].y + wlm[24].y) / 2, (wlm[23].z + wlm[24].z) / 2);
+  const torsoM = _ps.distanceTo(_ph); // vai→hông, người lớn đứng thẳng ~0,45–0,55 m
+  // vươn tay: vai phải → cổ tay phải theo mét thật (tay duỗi ~0,55–0,65 m, tay co ~0,3 m)
+  _psh.set(wlm[12].x, wlm[12].y, wlm[12].z);
+  _pw.set(wlm[16].x, wlm[16].y, wlm[16].z);
+  const reachM = _pw.distanceTo(_psh);
+  // nghiêng người: độ nghiêng đường vai trên ảnh (độ)
+  const leanDeg = Math.atan2(lm[12].y - lm[11].y, lm[12].x - lm[11].x) * 180 / Math.PI;
+  if (!(torsoM > 0.2 && torsoM < 0.9) || !(reachM > 0.1 && reachM < 1.0)) return; // số đo vô lý thì bỏ khung này
+  poseCheck.frames++;
+  poseCheck.stepX = +stepX.toFixed(2);
+  poseCheck.hipY = +hipY.toFixed(3);
+  poseCheck.torsoM = +torsoM.toFixed(3);
+  poseCheck.reachM = +reachM.toFixed(3);
+  poseCheck.leanDeg = +leanDeg.toFixed(1);
+  poseCheck.maxReachM = Math.max(poseCheck.maxReachM, poseCheck.reachM);
+  poseCheck.minTorsoM = poseCheck.minTorsoM === 0 ? poseCheck.torsoM : Math.min(poseCheck.minTorsoM, poseCheck.torsoM);
+}
 function onHandResults(res) {
   const lms = res.multiHandLandmarks || [];
   if (!lms.length) { paddleState.seen = false; leftHandState.seen = false; return; }
@@ -1040,6 +1105,10 @@ async function startCamera() {
         // Engine MỚI chạy song song trên cùng khung hình (chỉ đối chiếu, không lái game)
         if (lmEngine && lmEngine.ready) {
           try { compareHandEngines(lmEngine.detector.detectForVideo(inferCv, performance.now())); } catch (e) {}
+        }
+        // Engine bắt thân người chạy song song trên cùng khung hình (GĐ2 ngày 1: chỉ đo, không lái game)
+        if (poseEngine && poseEngine.ready) {
+          try { measurePose(inferCv); } catch (e) {}
         }
       } catch (e) {}
       setTimeout(loop, 50);
@@ -1208,7 +1277,7 @@ function animate(now) {
   ai.position.y = Math.sin(now / 500) * 0.02;
   renderer.render(scene, camera);
   if ((now | 0) % 500 < 20) {
-    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, aiLevel: aiLevel().name, aiRead: S.aiRead, ball: window.__game.ball, lastPop: window.__game.lastPop || null, handCheck: handCheck.ready ? handCheck : null, calib: calib.done ? { scaleRef: +calib.scaleRef.toFixed(3), cx: +calib.cx.toFixed(2), cy: +calib.cy.toFixed(2) } : null, calibActive: calibRun.active, err: errEl.textContent.slice(0, 200) });
+    document.getElementById('state').textContent = JSON.stringify({ mode: S.mode, scoreP: S.scoreP, scoreA: S.scoreA, rally: S.rally, points: window.__game.points, aiLevel: aiLevel().name, aiRead: S.aiRead, ball: window.__game.ball, lastPop: window.__game.lastPop || null, handCheck: handCheck.ready ? handCheck : null, poseCheck: poseCheck.ready ? poseCheck : null, calib: calib.done ? { scaleRef: +calib.scaleRef.toFixed(3), cx: +calib.cx.toFixed(2), cy: +calib.cy.toFixed(2) } : null, calibActive: calibRun.active, err: errEl.textContent.slice(0, 200) });
   }
 }
 updateHUD();
