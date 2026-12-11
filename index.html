@@ -69,7 +69,9 @@ window.__game = { mode: 'boot', scoreP: 0, scoreA: 0, rally: 0, points: 0, demo:
 
 // ---------- Engine bắt tay MỚI (HandLandmarker, world landmarks theo mét) — NGÀY 1 (04/12): chạy SONG SONG với engine Hands cũ, chỉ ĐỐI CHIẾU, chưa lái game. Ngày 2 mới chuyển hẳn. ----------
 let lmEngine = null;
-const handCheck = { ready: false, frames: 0, scaleM: null, posDeltaM: null, quatDeltaDeg: null, maxPosDeltaM: 0, maxQuatDeltaDeg: 0, err: '' };
+const DRIVE_LM = new URLSearchParams(location.search).get('engine') === 'lm'; // 11/12: mục 1 ngày 2 phần an toàn — lái thử bằng HandLandmarker khi mở link ?engine=lm; mặc định vẫn engine cũ chờ thầy test tay thật
+let lastLmDriveAt = 0;
+const handCheck = { ready: false, frames: 0, scaleM: null, posDeltaM: null, quatDeltaDeg: null, maxPosDeltaM: 0, maxQuatDeltaDeg: 0, driveMode: DRIVE_LM ? 'lm-opt-in' : 'old-default', lmDriveFrames: 0, err: '' };
 window.__game.handCheck = handCheck;
 async function initHandLandmarker() {
   try {
@@ -922,7 +924,7 @@ function updateRing() {
 const videoEl = document.getElementById('camPrev');
 let mpHands = null, inferCv = null, inferCtx = null, camStream = null;
 const _ba = new THREE.Vector3(), _bb = new THREE.Vector3(), _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3(), _bm = new THREE.Matrix4();
-function handToPaddle(lm) {
+function handToPaddle(lm, tzOverride = null) {
   // lm: 21 điểm mốc trên ảnh ĐÃ lật gương (khung selfie) — x dùng trực tiếp, nhãn tay là tay thật của người chơi
   const nx = lm[0].x, ny = lm[0].y;
   // HIỆU CHUẨN THEO NGƯỜI CHƠI (mục 3, 06/12): tâm vùng di chuyển + mốc cỡ tay lấy từ lần đo
@@ -935,7 +937,7 @@ function handToPaddle(lm) {
   // Đo bằng khoảng cách cổ tay→gốc ngón giữa + bề ngang lòng bàn tay (2 số này cứng, không đổi khi nắm/duỗi ngón).
   // Mốc so sánh là cỡ tay của chính người chơi lúc duỗi thẳng (calib.scaleRef), không còn mốc cứng 0,115 cho mọi người.
   const scale = calibScaleOf(lm);
-  const tz = THREE.MathUtils.clamp(PADDLE_Z - (scale - calib.scaleRef) * 22, 2.7, 6.35);
+  const tz = tzOverride !== null ? tzOverride : THREE.MathUtils.clamp(PADDLE_Z - (scale - calib.scaleRef) * 22, 2.7, 6.35); // tzOverride: chiều sâu mét thật từ HandLandmarker (chế độ ?engine=lm)
   paddleState.pos.z += (tz - paddleState.pos.z) * 0.2; // chậm hơn x/y một nhịp cho khỏi giật
   // HƯỚNG VỢT THEO TAY THẬT (kiểu cầm continental của người chơi thật):
   // trục dọc vợt = hướng các ngón tay (cổ tay → gốc ngón giữa); mặt vợt = mặt lòng bàn tay.
@@ -1048,18 +1050,9 @@ function measurePose(cv) {
   poseCheck.maxReachM = Math.max(poseCheck.maxReachM, poseCheck.reachM);
   poseCheck.minTorsoM = poseCheck.minTorsoM === 0 ? poseCheck.torsoM : Math.min(poseCheck.minTorsoM, poseCheck.torsoM);
 }
-function onHandResults(res) {
-  const lms = res.multiHandLandmarks || [];
-  if (!lms.length) { paddleState.seen = false; leftHandState.seen = false; return; }
-  let right = null, left = null;
-  lms.forEach((lm, i) => {
-    const label = res.multiHandedness && res.multiHandedness[i] ? res.multiHandedness[i].label : null;
-    if (label === 'Left') left = lm;
-    else if (label === 'Right') right = lm;
-    else if (!right) right = lm; else left = lm;
-  });
+function applyHands(right, left, rightTz = null) {
   if (!right && left) { right = left; left = null; } // chỉ thấy tay trái → tạm cho cầm vợt để không kẹt game
-  if (right) { lastLM = right; lastLMAt = performance.now(); handToPaddle(right); if (calibRun.active) calibSample(right, performance.now()); }
+  if (right) { lastLM = right; lastLMAt = performance.now(); handToPaddle(right, rightTz); if (calibRun.active) calibSample(right, performance.now()); }
   if (left) {
     lastLMLeft = left; lastLMLeftAt = performance.now();
     const w = handToWorld(left);
@@ -1079,6 +1072,49 @@ function onHandResults(res) {
     if (S.ballInHand && leftHandState.vel.y > 2.6) releaseBall('toss');
   } else leftHandState.seen = false;
 }
+function onHandResults(res) {
+  const lms = res.multiHandLandmarks || [];
+  if (!lms.length) { if (!DRIVE_LM || performance.now() - lastLmDriveAt > 400) { paddleState.seen = false; leftHandState.seen = false; } return; }
+  let right = null, left = null;
+  lms.forEach((lm, i) => {
+    const label = res.multiHandedness && res.multiHandedness[i] ? res.multiHandedness[i].label : null;
+    if (label === 'Left') left = lm;
+    else if (label === 'Right') right = lm;
+    else if (!right) right = lm; else left = lm;
+  });
+  // Chế độ ?engine=lm: engine cũ chỉ cập nhật mốc đối chiếu, HandLandmarker lái game;
+  // nếu engine mới mất tay >400 ms thì engine cũ tự lái lại (không kẹt game).
+  if (DRIVE_LM && performance.now() - lastLmDriveAt < 400) {
+    if (right) { lastLM = right; lastLMAt = performance.now(); }
+    return;
+  }
+  applyHands(right, left);
+}
+// Lái game bằng HandLandmarker (chỉ khi ?engine=lm): vị trí/hướng tay từ landmarks ảnh,
+// chiều sâu vợt hiệu chuẩn bằng cỡ tay MÉT THẬT (world landmarks) thay giả định 10,5 cm.
+function driveFromHandLandmarker(res2) {
+  if (!DRIVE_LM || !res2 || !res2.landmarks || !res2.landmarks.length) return;
+  let right = null, left = null, rightTz = null;
+  res2.landmarks.forEach((lm, i) => {
+    const label = res2.handedness && res2.handedness[i] && res2.handedness[i][0] ? res2.handedness[i][0].categoryName : null;
+    if (label === 'Left') left = lm;
+    else if (label === 'Right' || !right) {
+      right = lm;
+      const wlm = res2.worldLandmarks && res2.worldLandmarks[i];
+      if (wlm) {
+        const scaleM = Math.hypot(wlm[9].x - wlm[0].x, wlm[9].y - wlm[0].y, wlm[9].z - wlm[0].z);
+        if (scaleM > 0.05 && scaleM < 0.2) {
+          const scaleImg = calibScaleOf(lm);
+          rightTz = THREE.MathUtils.clamp(PADDLE_Z - (scaleImg * (0.105 / scaleM) - 0.115) * 22, 2.7, 6.35);
+        }
+      }
+    } else left = lm;
+  });
+  if (!right && !left) return;
+  lastLmDriveAt = performance.now();
+  handCheck.lmDriveFrames++;
+  applyHands(right, left, rightTz);
+}
 async function startCamera() {
   try {
     if (!window.Hands) { alert('Chưa tải được thư viện MediaPipe — kiểm tra mạng rồi thử lại.'); return; }
@@ -1093,7 +1129,7 @@ async function startCamera() {
     paddleState.mode = 'camera';
     document.getElementById('btnCam').textContent = '📷 Camera đang bật';
     if (!calib.done) startCalib(); // mục 3: chưa đo tay thì đo ngay lần đầu bật camera
-    else hintEl.textContent = 'Giơ 1 bàn tay trước camera — tay bạn chính là vợt!';
+    else hintEl.textContent = DRIVE_LM ? '🧪 Engine MỚI (HandLandmarker) đang lái vợt — so với bản thường xem tay có khớp hơn không!' : 'Giơ 1 bàn tay trước camera — tay bạn chính là vợt!';
     (async function loop() {
       if (!camStream) return;
       try {
@@ -1104,7 +1140,7 @@ async function startCamera() {
         await mpHands.send({ image: inferCv });
         // Engine MỚI chạy song song trên cùng khung hình (chỉ đối chiếu, không lái game)
         if (lmEngine && lmEngine.ready) {
-          try { compareHandEngines(lmEngine.detector.detectForVideo(inferCv, performance.now())); } catch (e) {}
+          try { const lmRes = lmEngine.detector.detectForVideo(inferCv, performance.now()); compareHandEngines(lmRes); driveFromHandLandmarker(lmRes); } catch (e) {}
         }
         // Engine bắt thân người chạy song song trên cùng khung hình (GĐ2 ngày 1: chỉ đo, không lái game)
         if (poseEngine && poseEngine.ready) {
